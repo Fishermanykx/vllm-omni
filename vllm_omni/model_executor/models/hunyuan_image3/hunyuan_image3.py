@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 from __future__ import annotations
 
-import gc
 import hashlib
 import math
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import msgspec
@@ -100,6 +100,7 @@ from vllm_omni.model_executor.models.hunyuan_image3._hunyuan_v1_vendored import 
 )
 from vllm_omni.model_executor.models.hunyuan_image3.autoencoder_kl_3d import AutoencoderKLConv3D
 from vllm_omni.model_executor.models.hunyuan_image3.siglip2 import LightProjector, Siglip2VisionTransformer
+from vllm_omni.platforms import current_omni_platform
 
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.sample.sampler import Sampler as MRv2Sampler
@@ -1224,6 +1225,16 @@ class HunyuanImage3MultiModalProcessor(OmniMultiModalProcessor[HunyuanImage3Proc
         ]
 
 
+def _hunyuan_image3_topk(
+    hidden_states: torch.Tensor, gating_output: torch.Tensor, topk: int, renormalize: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Match HF easy_topk, including rounding combine weights to the activation dtype."""
+    gates = torch.softmax(gating_output, dim=-1, dtype=torch.float32)
+    weights, indices = torch.topk(gates, topk, dim=-1)
+    weights = weights / weights.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+    return weights.to(hidden_states.dtype).float(), indices.to(torch.int32)
+
+
 def _hunyuan_image3_unpack_packed_topk(
     hidden_states: torch.Tensor,
     gating_output: torch.Tensor,
@@ -1271,13 +1282,8 @@ class HunyuanImage3SparseMoeBlock(HunYuanSparseMoeBlock):
     cascades into divergent expert outputs and KV-cache state, eventually
     flipping the top-1 decoded token.
 
-    This subclass:
-
-    1. Replaces ``self.gate`` with a fp32 ``ReplicatedLinear``.
-    2. Replaces ``self.experts`` with a ``SharedFusedMoE`` whose routing is a
-       no-op unpack of our pre-computed (topk_weights, topk_indices) — the
-       fp32 softmax/topk/renormalize is done in :meth:`forward` here, exactly
-       mirroring HF's ``easy_topk`` math (including ``clamp(min=1e-8)``).
+    Both backends use the same FP32 top-k calculation. The native backend
+    receives packed routes and MindIE-SD invokes the router on full logits.
     """
 
     def __init__(
@@ -1287,14 +1293,8 @@ class HunyuanImage3SparseMoeBlock(HunYuanSparseMoeBlock):
         layer_id: int = -1,
         prefix: str = "",
         enable_eplb: bool = False,
+        experts_factory: Callable | None = None,
     ) -> None:
-        # Bypass ``HunYuanSparseMoeBlock.__init__`` — it would build a wasteful
-        # bf16 gate + a stub ``SharedFusedMoE`` we'd then have to del+recreate
-        # (which trips ``ValueError: Duplicate layer name`` because the stub
-        # already registered itself in ``compilation_config.static_forward_context``).
-        # Instead, set up ``nn.Module`` ourselves and construct the fp32 gate
-        # + ``custom_routing_function``-driven ``SharedFusedMoE`` directly,
-        # mirroring the parent's structure 1:1 except for the routing dtype.
         nn.Module.__init__(self)
 
         self.tp_size = get_tensor_model_parallel_world_size()
@@ -1359,25 +1359,29 @@ class HunyuanImage3SparseMoeBlock(HunYuanSparseMoeBlock):
         else:
             self.shared_mlp = None
 
-        # Experts with our ``_hunyuan_image3_unpack_packed_topk`` custom
-        # routing — we feed it (topk_weights, topk_indices) packed into
-        # ``router_logits`` in ``forward()`` so the bf16 ``topk_softmax``
-        # CUDA op is bypassed entirely. ``renormalize=False`` because we
-        # already did clamp+divide in fp32 to match HF's
-        # ``topk_weight = topk_weight_1 / clamp(sum, min=1e-8)``.
-        self.experts = SharedFusedMoE(
+        self.use_native_experts = experts_factory is None
+        self.inputs_sharded_across_ep = (
+            vllm_config.parallel_config.enable_expert_parallel and self.ep_size > self.tp_size
+        )
+        expert_args = dict(
             shared_experts=self.shared_mlp,
             num_experts=self.n_routed_experts,
             top_k=top_k,
             hidden_size=config.hidden_size,
             intermediate_size=intermediate_size,
             renormalize=False,
-            quant_config=quant_config,
-            prefix=f"{prefix}.experts",
-            enable_eplb=self.enable_eplb,
-            num_redundant_experts=self.n_redundant_experts,
-            custom_routing_function=_hunyuan_image3_unpack_packed_topk,
         )
+        if experts_factory is None:
+            self.experts = SharedFusedMoE(
+                **expert_args,
+                quant_config=quant_config,
+                prefix=f"{prefix}.experts",
+                enable_eplb=self.enable_eplb,
+                num_redundant_experts=self.n_redundant_experts,
+                custom_routing_function=_hunyuan_image3_unpack_packed_topk,
+            )
+        else:
+            self.experts = experts_factory(**expert_args, custom_routing_function=_hunyuan_image3_topk)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         orig_shape = hidden_states.shape
@@ -1390,29 +1394,14 @@ class HunyuanImage3SparseMoeBlock(HunYuanSparseMoeBlock):
         # ReplicatedLinear matmul runs in fp32 once we cast the input.
         router_logits, _ = self.gate(hidden_states.float())
 
-        # softmax + topk + clamp-divide renormalization, all in fp32 — matches
-        # ``HunyuanTopKGate.easy_topk`` exactly.
-        gates = torch.softmax(router_logits, dim=-1, dtype=torch.float32)
-        topk_weights, topk_indices = torch.topk(gates, self.top_k, dim=-1)
-        weight_sums = topk_weights.sum(dim=-1, keepdim=True)
-        topk_weights = topk_weights / weight_sums.clamp(min=1e-8)
-
-        # Cast topk weights to model dtype for the expert MLP combine.
-        # HF: ``topk_weights = topk_weights.to(hidden_states.dtype)`` (line 1207).
-        topk_weights = topk_weights.to(hidden_states.dtype)
-
-        # Pack (weights, indices) into the ``router_logits`` slot so
-        # ``_hunyuan_image3_unpack_packed_topk`` can pull them back out
-        # inside ``SharedFusedMoE``. Both halves are stored as fp32 for
-        # transport — the indices get cast back to int32 on unpack.
-        packed_routing = torch.cat([topk_weights.float(), topk_indices.to(torch.float32)], dim=-1)
-
-        # vllm 0.20+ FusedMoE merges shared-experts internally and runs the
-        # TP all-reduce inside its forward (we no longer pass
-        # `reduce_results=False`). The tuple `(routed, shared)` return shape
-        # from the legacy SharedFusedMoE is gone; the result is the
-        # already-combined, already-reduced tensor.
-        final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=packed_routing)
+        if self.use_native_experts:
+            weights, indices = _hunyuan_image3_topk(hidden_states, router_logits, self.top_k, True)
+            packed_routing = torch.cat([weights, indices.float()], dim=-1)
+            final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=packed_routing)
+        else:
+            final_hidden_states = self.experts(
+                hidden_states, router_logits, inputs_sharded=self.inputs_sharded_across_ep
+            )
         return final_hidden_states.view(orig_shape)
 
 
@@ -1581,7 +1570,19 @@ class HunyuanImage3ForConditionalGeneration(nn.Module, SupportsMultiModal, Suppo
         self.config = config
         self.quant_config = quant_config
         self.vllm_config = vllm_config
-        self.model = HunyuanModel(vllm_config=vllm_config, prefix="model")
+        experts_factory = current_omni_platform.resolve_fused_moe_factory(vllm_config.additional_config)
+        if experts_factory is not None:
+            if quant_config is not None or getattr(config, "quantization_config", None):
+                raise ValueError("MindIE-SD experts require a floating-point checkpoint")
+            if not vllm_config.model_config.enforce_eager:
+                raise ValueError("MindIE-SD experts currently require enforce_eager: true")
+            if vllm_config.lora_config or vllm_config.additional_config.get("weight_sharing_bootstrap"):
+                raise ValueError("MindIE-SD experts require independent weights without LoRA")
+        self.model = HunyuanModel(
+            vllm_config=vllm_config,
+            prefix="model",
+            moe_block_factory=partial(HunyuanImage3SparseMoeBlock, experts_factory=experts_factory),
+        )
         if get_pp_group().is_last_rank:
             self.unpadded_vocab_size = config.vocab_size
             self.lm_head = ParallelLMHead(
@@ -1717,75 +1718,6 @@ class HunyuanImage3ForConditionalGeneration(nn.Module, SupportsMultiModal, Suppo
         self._eos_token_id: int = tokenizer.eos_token_id
 
         self._replace_rotary_embeddings()
-        self._patch_moe_blocks()
-
-    def _patch_moe_blocks(self):
-        """Replace stock ``HunYuanSparseMoeBlock`` instances with
-        :class:`HunyuanImage3SparseMoeBlock`, which routes in fp32 to match
-        the HF reference (``modeling_hunyuan_image_3.HunyuanMoE``).
-
-        Stock vLLM builds the router gate as a default-dtype (bf16)
-        ``ReplicatedLinear`` and lets ``SharedFusedMoE``'s ``topk_softmax``
-        kernel consume bf16 logits, which is the largest deterministic
-        precision gap remaining vs HF after the prompt/preprocessing
-        alignment fixes. See ``HunyuanImage3SparseMoeBlock`` docstring for
-        the full rationale.
-
-        Must run before weight loading (still inside ``__init__``) so the
-        replacement gate's fp32 ``params_dtype`` is honored when the
-        checkpoint is loaded.
-        """
-        if not _is_moe(self.config):
-            return
-        enable_eplb = getattr(self.vllm_config.parallel_config, "enable_eplb", False)
-        ccfg = self.vllm_config.compilation_config
-        replaced = 0
-        for layer_id, layer in enumerate(self.model.layers):
-            mlp = getattr(layer, "mlp", None)
-            if isinstance(mlp, HunYuanSparseMoeBlock) and not isinstance(mlp, HunyuanImage3SparseMoeBlock):
-                # Pop the OLD experts' registration from
-                # ``static_forward_context`` first — otherwise the new
-                # ``SharedFusedMoE`` built inside
-                # :class:`HunyuanImage3SparseMoeBlock` will trip
-                # ``ValueError: Duplicate layer name`` (see
-                # vllm/model_executor/layers/fused_moe/layer.py:327).
-                old_prefix = f"model.layers.{layer_id}.mlp.experts"
-                ccfg.static_forward_context.pop(old_prefix, None)
-                if old_prefix in ccfg.static_all_moe_layers:
-                    ccfg.static_all_moe_layers.remove(old_prefix)
-
-                # Free the OLD MoE block's GPU buffers BEFORE allocating
-                # the replacement. The parent ``SharedFusedMoE`` pre-
-                # allocates the full ``[num_experts, ...]`` expert weight
-                # tensors at ``__init__`` (~750 MiB per layer per worker
-                # on this 80B model with TP=2), so without this drop we
-                # transiently double the MoE footprint and OOM near the
-                # gpu_memory_utilization cap.
-                layer.mlp = None
-                del mlp
-                gc.collect()
-                torch.accelerator.empty_cache()
-
-                layer.mlp = HunyuanImage3SparseMoeBlock(
-                    config=self.config,
-                    quant_config=self.quant_config,
-                    layer_id=layer_id,
-                    prefix=f"model.layers.{layer_id}.mlp",
-                    enable_eplb=enable_eplb,
-                )
-                replaced += 1
-        logger.info(
-            "Replaced %d HunYuanSparseMoeBlock layers with "
-            "HunyuanImage3SparseMoeBlock (fp32 router matching HF reference)",
-            replaced,
-        )
-        if replaced == 0:
-            logger.warning(
-                "HunyuanImage3: _patch_moe_blocks replaced 0 layers. "
-                "Routing will run in bf16 instead of fp32 — output will "
-                "diverge from the HF reference more than necessary. "
-                "Check that model.layers[*].mlp is HunYuanSparseMoeBlock."
-            )
 
     def _replace_rotary_embeddings(self):
         """Replace vLLM's standard MRotaryEmbedding with the custom

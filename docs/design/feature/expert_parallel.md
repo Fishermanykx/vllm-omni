@@ -54,6 +54,30 @@ For example, consider a configuration with `TP=2`, `SP=1`, `CFG=2`, and `DP=4` (
 - Attention layers use tensor parallelism of size 2 within each of the 8 DP groups (because `DP×CFG×SP = 4×2×1 = 8` groups, each containing the 2 TP ranks). Inside each such group, the attention weights are sharded across the 2 GPUs.
 
 
+### HunyuanImage 3.0 AR and DiT on Ascend
+
+To select MindIE-SD, add this override to each stage that should use it. In
+the AR + DiT recipe, stage 0 runs AR and stage 1 runs DiT. Each standalone
+recipe uses stage 0. Omitting `fused_moe` selects the native runner.
+
+```yaml
+enforce_eager: true
+additional_config:
+  fused_moe:
+    backend: mindiesd
+    online_quant: none
+```
+
+Use a MindIE-SD installation exporting `mindiesd.fused_moe` (reference revision
+`464595d5`). With a floating-point checkpoint, select `w8a8_dynamic` on A2/A3
+or `w8a8_mxfp8` on A5 to quantize routed expert weights during NPU loading.
+The gate and shared MLP retain their existing precision. AR uses its existing
+FP32 softmax, top-k and normalization on the full expert logits. AR and DiT
+instantiate the same backend with their own weights and TP/EP groups. DiT
+also supports local SP token rows. Both stages require eager execution and
+contiguous expert placement. Expert LoRA, HSDP, shared-backbone
+loading, and stage-wide checkpoint quantization are outside this path.
+
 ## Step-by-Step Implementation
 
 ### Step 1: Configure Expert Parallelism Settings

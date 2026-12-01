@@ -20,6 +20,7 @@ def checkpoint(request, mocker):
     config.model = model
     config.revision = revision
     config.weight_sharing = None
+    config.additional_config = {}
     config.diffusion_kv_mode = DiffusionKVCacheMode.PAGED_SCHEDULER
     # Pipeline startup resolves the default attention schedule (subscripts its
     # entries); an unset optional config must be None, not an auto-created Mock.

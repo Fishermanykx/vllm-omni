@@ -47,6 +47,7 @@ from vllm_omni.diffusion.request import OmniDiffusionRequest
 from vllm_omni.diffusion.worker.request_batch import DiffusionRequestBatch
 from vllm_omni.inputs.data import OmniTextPrompt
 from vllm_omni.model_executor.models.hunyuan_image3.siglip2 import Siglip2VisionTransformer
+from vllm_omni.platforms import current_omni_platform
 
 from . import request_layout as request_layout_utils
 from .hunyuan_image3_tokenizer import TokenizerEncodeOutput, TokenizerWrapper
@@ -436,6 +437,16 @@ class HunyuanImage3Pipeline(
             )
         ]
         quant_config = od_config.quantization_config
+        experts_factory = current_omni_platform.resolve_fused_moe_factory(od_config.additional_config)
+        if experts_factory is not None:
+            if backbone_meta or getattr(od_config, "weight_sharing", None):
+                raise ValueError("MindIE-SD does not support the shared-backbone loader")
+            if quant_config is not None or getattr(self.hf_config, "quantization_config", None):
+                raise ValueError("MindIE-SD experts require independently loaded floating-point checkpoints")
+            if od_config.lora_path or od_config.parallel_config.use_hsdp:
+                raise ValueError("MindIE-SD experts do not support expert LoRA or HSDP")
+            if not od_config.enforce_eager:
+                raise ValueError("MindIE-SD experts currently require enforce_eager: true")
         # MoE routers run in FP32 on both AR and DiT stages, matching the
         # official Hunyuan code (``HunyuanTopKGate.wg`` uses
         # ``dtype=torch.float32``). This also keeps the router representation
@@ -459,7 +470,10 @@ class HunyuanImage3Pipeline(
                 )
         else:
             self.model = HunyuanImage3Model(
-                self.hf_config, quant_config=quant_config, shared_router_dtype=shared_router_dtype
+                self.hf_config,
+                quant_config=quant_config,
+                shared_router_dtype=shared_router_dtype,
+                experts_factory=experts_factory,
             )
         self.transformer = self.model
         # Lazy import to break circular dependency:

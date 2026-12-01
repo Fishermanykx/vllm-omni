@@ -201,6 +201,35 @@ def test_router_always_runs_in_fp32(moe_block_cls, dtype):
     assert output.dtype == dtype
 
 
+def test_custom_dit_experts_receive_fp32_logits_and_ep_token_layout(moe_block_cls, monkeypatch):
+    inputs = {}
+    namespace = moe_block_cls.__init__.__globals__
+    monkeypatch.setitem(namespace, "get_ep_group", lambda: SimpleNamespace(world_size=4))
+    monkeypatch.setitem(namespace, "get_tensor_model_parallel_world_size", lambda: 2)
+    monkeypatch.setitem(
+        namespace,
+        "get_current_vllm_config",
+        lambda: SimpleNamespace(parallel_config=SimpleNamespace(enable_expert_parallel=True)),
+    )
+    monkeypatch.setitem(namespace, "FusedMoE", Mock(side_effect=AssertionError("native runner constructed")))
+
+    class CustomExperts(nn.Module):
+        def forward(self, hidden_states, router_logits, *, inputs_sharded):
+            inputs.update(logits=router_logits, inputs_sharded=inputs_sharded)
+            return hidden_states
+
+    factory = Mock(return_value=CustomExperts())
+    config = SimpleNamespace(
+        num_experts=4, moe_topk=[2], hidden_size=4, intermediate_size=8, moe_intermediate_size=None, use_mixed_mlp_moe=0
+    )
+    block = moe_block_cls(config, layer_id=0, experts_factory=factory)
+    x = torch.randn(2, 4, dtype=torch.bfloat16)
+    torch.testing.assert_close(block(x), x)
+    assert inputs["inputs_sharded"] is True
+    assert inputs["logits"].dtype == torch.float32
+    assert factory.call_args.kwargs["top_k"] == 2
+
+
 def test_backbone_propagates_fp32_router_through_all_layers(moe_block_cls):
     namespace = moe_block_cls.__init__.__globals__
     namespace.update(
@@ -273,6 +302,7 @@ def test_pipeline_router_dtype_is_fp32_regardless_of_sharing_or_meta(monkeypatch
             "GenerationConfig": Mock(),
             "DiffusersPipelineLoader": Mock(),
             "HunyuanImage3Model": backbone,
+            "current_omni_platform": SimpleNamespace(resolve_fused_moe_factory=lambda _: None),
             "get_local_device": lambda: torch.device("cpu"),
             # The attention schedule startup note is outside this contract.
             "_log_step0_profile_reuse": lambda _: None,
@@ -283,6 +313,7 @@ def test_pipeline_router_dtype_is_fp32_regardless_of_sharing_or_meta(monkeypatch
         model="unused",
         revision="revision",
         quantization_config=None,
+        additional_config={},
         weight_sharing=SimpleNamespace(role="consumer") if shared else None,
     )
     with pytest.raises(RuntimeError, match="backbone constructor reached"):

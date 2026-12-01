@@ -32,6 +32,7 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import PreTrainedModel
 from vllm.config import CacheConfig, get_current_vllm_config
 from vllm.distributed import (
+    get_ep_group,
     get_tensor_model_parallel_world_size,
 )
 from vllm.model_executor.layers.activation import SiluAndMul
@@ -1684,6 +1685,7 @@ class HunYuanSparseMoeBlock(nn.Module):
         prefix: str = "",
         enable_eplb: bool = False,
         shared_router_dtype: torch.dtype = torch.float32,
+        experts_factory: Callable | None = None,
     ):
         super().__init__()
         self.tp_size = get_tensor_model_parallel_world_size()
@@ -1750,19 +1752,28 @@ class HunYuanSparseMoeBlock(nn.Module):
             self.shared_mlp = None
 
         enable_expert_parallel = get_current_vllm_config().parallel_config.enable_expert_parallel
-        self.experts = FusedMoE(
+        self.inputs_sharded_across_ep = (
+            experts_factory is not None and enable_expert_parallel and get_ep_group().world_size > self.tp_size
+        )
+        expert_args = dict(
             shared_experts=self.shared_mlp,
             num_experts=self.n_routed_experts,
             top_k=top_k,
             hidden_size=config.hidden_size,
             intermediate_size=intermediate_size,
             renormalize=top_k > 1,
-            quant_config=quant_config,
-            prefix=f"{prefix}.experts",
-            enable_eplb=self.enable_eplb,
-            num_redundant_experts=self.n_redundant_experts,
-            pcp_size=None if enable_expert_parallel else 1,
         )
+        if experts_factory is None:
+            self.experts = FusedMoE(
+                **expert_args,
+                quant_config=quant_config,
+                prefix=f"{prefix}.experts",
+                enable_eplb=self.enable_eplb,
+                num_redundant_experts=self.n_redundant_experts,
+                pcp_size=None if enable_expert_parallel else 1,
+            )
+        else:
+            self.experts = experts_factory(**expert_args)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         # NOTE: hidden_states can have either 1D or 2D shape.
@@ -1777,7 +1788,12 @@ class HunYuanSparseMoeBlock(nn.Module):
                 router_logits, _ = self.gate(hidden_states.to(dtype=self._shared_router_dtype))
         else:
             router_logits, _ = self.gate(hidden_states)
-        final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=router_logits)
+        if self.inputs_sharded_across_ep:
+            # Each rank supplies its local token rows (including any replicated
+            # prefix). Dynamic dispatch returns each row to its source rank.
+            final_hidden_states = self.experts(hidden_states, router_logits, inputs_sharded=True)
+        else:
+            final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=router_logits)
 
         return final_hidden_states.view(orig_shape)
 
@@ -1954,6 +1970,7 @@ class HunyuanImage3DecoderLayer(nn.Module):
         prefix: str = "",
         shared_router_dtype: torch.dtype = torch.float32,
         rope_device: torch.device | None = None,
+        experts_factory: Callable | None = None,
     ):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -2003,6 +2020,7 @@ class HunyuanImage3DecoderLayer(nn.Module):
                 layer_id=layer_idx,
                 prefix=f"{prefix}.mlp",
                 shared_router_dtype=shared_router_dtype,
+                experts_factory=experts_factory,
             )
         else:
             self.mlp = HunYuanMLP(
@@ -2197,8 +2215,10 @@ class HunyuanImage3Model(nn.Module):
         prefix: str = "",
         shared_router_dtype: torch.dtype = torch.float32,
         rope_device: torch.device | None = None,
+        experts_factory: Callable | None = None,
     ):
         super().__init__()
+        self.use_native_experts = experts_factory is None
         lora_config = None
         self.num_redundant_experts = 0
         self.config = config
@@ -2229,6 +2249,7 @@ class HunyuanImage3Model(nn.Module):
                 prefix=prefix,
                 shared_router_dtype=shared_router_dtype,
                 rope_device=rope_device,
+                experts_factory=experts_factory,
             ),
             prefix=f"{prefix}.layers" if prefix else "layers",
         )
@@ -2554,7 +2575,8 @@ class HunyuanImage3Model(nn.Module):
         paged_kv_cached_prefix_len: int = 0,
         full_attn_spans: list[list[tuple[int, int]]] | None = None,
     ) -> tuple | BaseModelOutputWithPast:
-        current_omni_platform.reset_diffusion_fused_moe_forward_context()
+        if self.use_native_experts:
+            current_omni_platform.reset_diffusion_fused_moe_forward_context()
 
         output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
         output_hidden_states = (

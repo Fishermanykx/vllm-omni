@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -86,6 +86,22 @@ class OmniPlatform(Platform):
         from vllm_omni.distributed.omni_connectors.connectors.shm_connector import SharedMemoryConnector
 
         return SharedMemoryConnector
+
+    @classmethod
+    def resolve_fused_moe_factory(cls, additional_config: object) -> Callable | None:
+        if not isinstance(additional_config, Mapping):
+            return None
+        options = additional_config.get("fused_moe", {})
+        if not isinstance(options, dict) or options.keys() - {"backend", "online_quant"}:
+            raise ValueError("fused_moe expects a mapping with backend and optional online_quant")
+        return cls.get_fused_moe_factory(options.get("backend", "native"), options.get("online_quant", "none"))
+
+    @classmethod
+    def get_fused_moe_factory(cls, backend: str, online_quant: str = "none") -> Callable | None:
+        """Resolve an optional experts backend at stage construction time."""
+        if backend == "native" and online_quant == "none":
+            return None
+        raise ValueError(f"Unsupported fused_moe backend={backend!r}, online_quant={online_quant!r} on {cls.__name__}")
 
     @classmethod
     def prepare_diffusion_op_runtime(cls, op_name: str, **kwargs: Any) -> None:

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
 from contextlib import nullcontext
-from functools import cache
+from functools import cache, partial
 from typing import Any
 
 import torch
@@ -318,6 +318,25 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
     @classmethod
     def get_default_stage_config_path(cls) -> str:
         return "vllm_omni/deploy"
+
+    @classmethod
+    def get_fused_moe_factory(cls, backend: str, online_quant: str = "none"):
+        if backend != "mindiesd":
+            return super().get_fused_moe_factory(backend, online_quant)
+        from vllm.config import get_current_vllm_config
+        from vllm.distributed import get_ep_group, get_tp_group
+
+        from vllm_omni.platforms.npu.layers.mindiesd_fused_moe import MindIESDFusedMoE
+
+        parallel = get_current_vllm_config().parallel_config
+        if parallel.enable_eplb or (parallel.enable_expert_parallel and parallel.expert_placement_strategy != "linear"):
+            raise ValueError("MindIE-SD requires a fixed, contiguous expert placement")
+        return partial(
+            MindIESDFusedMoE,
+            tp_group=get_tp_group(),
+            ep_group=get_ep_group() if parallel.enable_expert_parallel else None,
+            online_quant=online_quant,
+        )
 
     @classmethod
     def prepare_diffusion_op_runtime(cls, op_name: str, **kwargs: Any) -> None:
