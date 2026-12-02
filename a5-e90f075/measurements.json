@@ -1,0 +1,942 @@
+{
+  "base": {
+    "dit": {
+      "bf16": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 4.175616,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 2.317574,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 2.314669,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 2.314006,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          41.7858,
+          41.7858,
+          41.7858,
+          41.7858
+        ],
+        "median_warm_s": 2.314669
+      }
+    },
+    "ar": {
+      "bf16": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 1.1628433600999415,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 1.0334201899822801,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 1.037977649946697,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 1.0249548099236563,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88887787520,
+                "sample_count": 26
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          78.67,
+          78.67
+        ],
+        "median_warm_s": 1.0334201899822801,
+        "returned_text": "simple text-based art.\n\nAs seen in the image, the"
+      }
+    }
+  },
+  "head": {
+    "dit": {
+      "bf16": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 4.155478,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 2.32532,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 2.315064,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 2.313044,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57522782208,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 52544153088,
+                "reserved_bytes": 57482936320,
+                "sample_count": 1
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          41.7858,
+          41.7858,
+          41.7858,
+          41.7858
+        ],
+        "median_warm_s": 2.315064
+      },
+      "mxfp8": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 3.59279,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 1.983531,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39539703808,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 1.978042,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39539703808,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 33821408256,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 1.972568,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39539703808,
+                "sample_count": 1
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 2,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              },
+              {
+                "rank": 3,
+                "allocated_bytes": 33820416000,
+                "reserved_bytes": 39499857920,
+                "sample_count": 1
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          24.3483,
+          24.3483,
+          24.3483,
+          24.3483
+        ],
+        "median_warm_s": 1.978042
+      }
+    },
+    "ar": {
+      "bf16": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 1.1666078600101173,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 1.0406945099821314,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 1.054338650079444,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 1.039692179998383,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 85841144320,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 85841447424,
+                "reserved_bytes": 88873107456,
+                "sample_count": 26
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          78.67,
+          78.67
+        ],
+        "median_warm_s": 1.0406945099821314,
+        "returned_text": "simple text-based art.\n\nAs seen in the image, the"
+      },
+      "mxfp8": {
+        "requests": [
+          {
+            "iteration": 0,
+            "latency_s": 1.1665704599581659,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 48344757248,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 48345186816,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 1,
+            "latency_s": 1.0215832199901342,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 48344757248,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 48345186816,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 2,
+            "latency_s": 1.0242792699718848,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 48344757248,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 48345186816,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              }
+            ]
+          },
+          {
+            "iteration": 3,
+            "latency_s": 1.0152639199513942,
+            "ranks": [
+              {
+                "rank": 0,
+                "allocated_bytes": 48344757248,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              },
+              {
+                "rank": 1,
+                "allocated_bytes": 48345186816,
+                "reserved_bytes": 51543801856,
+                "sample_count": 26
+              }
+            ]
+          }
+        ],
+        "model_load_GiB": [
+          43.8,
+          43.8
+        ],
+        "median_warm_s": 1.0215832199901342,
+        "returned_text": "fundamental question that delves into the very essence of arithmetic and"
+      }
+    }
+  },
+  "image_agreement": {
+    "head_mxfp8_vs_head_bf16": {
+      "mae": 3.4203338623046875,
+      "psnr": 30.246141625322668,
+      "ssim": 0.967365121124165,
+      "identical": false
+    },
+    "head_bf16_vs_base_bf16": {
+      "mae": 0.0,
+      "psnr": null,
+      "ssim": 1.0,
+      "identical": true
+    }
+  },
+  "revisions": {
+    "base": "d896cbaeabed0b652b1b3ef9ff0aec8134afc858",
+    "head": "e90f07547a61de6721fb1b0f3276d67358456fc3"
+  },
+  "software": {
+    "torch": "2.10.0",
+    "torch_npu": "2.10.0.post7",
+    "vllm": "0.34.0",
+    "vllm_ascend_compatibility_build": "81128b611",
+    "CANN": "9.2.1",
+    "driver": "25.6.rc3.1"
+  },
+  "workload": {
+    "hardware": "Ascend 950DT",
+    "batch_size": 1,
+    "seed": 42,
+    "repeats_after_first": 3,
+    "dit": {
+      "height": 1024,
+      "width": 1024,
+      "steps": 8,
+      "guidance_scale": 1.0,
+      "system_prompt": "en_unified",
+      "prompt_file": "prompt.txt",
+      "explicit_cli_enable_expert_parallel": true
+    },
+    "ar": {
+      "prompt": "What is two plus two?",
+      "max_tokens": 12,
+      "temperature": 0
+    }
+  },
+  "configs": {
+    "bf16": {
+      "async_chunk": false,
+      "pipeline": "hunyuan_image3_dit",
+      "platforms": {
+        "npu": {
+          "stages": [
+            {
+              "devices": "0,1,2,3",
+              "gpu_memory_utilization": 0.65,
+              "max_num_batched_tokens": 32768,
+              "parallel_config": {
+                "enable_expert_parallel": true,
+                "tensor_parallel_size": 4
+              },
+              "stage_id": 0
+            }
+          ]
+        },
+        "xpu": {
+          "stages": [
+            {
+              "devices": "0,1,2,3,4,5,6,7",
+              "gpu_memory_utilization": 0.9,
+              "parallel_config": {
+                "cfg_parallel_size": 1,
+                "data_parallel_size": 1,
+                "enable_expert_parallel": true,
+                "hsdp_replicate_size": 1,
+                "hsdp_shard_size": -1,
+                "pipeline_parallel_size": 1,
+                "ring_degree": 1,
+                "sequence_parallel_size": 1,
+                "tensor_parallel_size": 8,
+                "ulysses_degree": 1,
+                "use_hsdp": false,
+                "vae_patch_parallel_size": 1
+              },
+              "quantization": "fp8",
+              "stage_id": 0
+            }
+          ]
+        }
+      },
+      "stages": [
+        {
+          "cache_backend": null,
+          "cache_config": null,
+          "default_sampling_params": {
+            "seed": 42
+          },
+          "devices": "0,1,2,3",
+          "enable_cache_dit_summary": false,
+          "enforce_eager": true,
+          "gpu_memory_utilization": 0.9,
+          "max_num_seqs": 1,
+          "parallel_config": {
+            "allgather_degree": 1,
+            "cfg_parallel_size": 1,
+            "data_parallel_size": 1,
+            "enable_expert_parallel": true,
+            "hsdp_replicate_size": 1,
+            "hsdp_shard_size": -1,
+            "pipeline_parallel_size": 1,
+            "ring_degree": 1,
+            "sequence_parallel_size": 1,
+            "tensor_parallel_size": 4,
+            "ulysses_degree": 1,
+            "use_hsdp": false,
+            "vae_patch_parallel_size": 1
+          },
+          "stage_id": 0,
+          "vae_use_slicing": false,
+          "vae_use_tiling": false
+        }
+      ]
+    },
+    "mxfp8": {
+      "async_chunk": false,
+      "pipeline": "hunyuan_image3_dit",
+      "platforms": {
+        "npu": {
+          "stages": [
+            {
+              "devices": "0,1,2,3",
+              "gpu_memory_utilization": 0.65,
+              "max_num_batched_tokens": 32768,
+              "parallel_config": {
+                "enable_expert_parallel": true,
+                "tensor_parallel_size": 4
+              },
+              "quantization_config": {
+                "method": "online",
+                "moe": {
+                  "weight": "mxfp8"
+                }
+              },
+              "stage_id": 0
+            }
+          ]
+        },
+        "xpu": {
+          "stages": [
+            {
+              "devices": "0,1,2,3,4,5,6,7",
+              "gpu_memory_utilization": 0.9,
+              "parallel_config": {
+                "cfg_parallel_size": 1,
+                "data_parallel_size": 1,
+                "enable_expert_parallel": true,
+                "hsdp_replicate_size": 1,
+                "hsdp_shard_size": -1,
+                "pipeline_parallel_size": 1,
+                "ring_degree": 1,
+                "sequence_parallel_size": 1,
+                "tensor_parallel_size": 8,
+                "ulysses_degree": 1,
+                "use_hsdp": false,
+                "vae_patch_parallel_size": 1
+              },
+              "quantization": "fp8",
+              "stage_id": 0
+            }
+          ]
+        }
+      },
+      "stages": [
+        {
+          "cache_backend": null,
+          "cache_config": null,
+          "default_sampling_params": {
+            "seed": 42
+          },
+          "devices": "0,1,2,3",
+          "enable_cache_dit_summary": false,
+          "enforce_eager": true,
+          "gpu_memory_utilization": 0.9,
+          "max_num_seqs": 1,
+          "parallel_config": {
+            "allgather_degree": 1,
+            "cfg_parallel_size": 1,
+            "data_parallel_size": 1,
+            "enable_expert_parallel": true,
+            "hsdp_replicate_size": 1,
+            "hsdp_shard_size": -1,
+            "pipeline_parallel_size": 1,
+            "ring_degree": 1,
+            "sequence_parallel_size": 1,
+            "tensor_parallel_size": 4,
+            "ulysses_degree": 1,
+            "use_hsdp": false,
+            "vae_patch_parallel_size": 1
+          },
+          "stage_id": 0,
+          "vae_use_slicing": false,
+          "vae_use_tiling": false
+        }
+      ]
+    },
+    "arbf": {
+      "async_chunk": false,
+      "pipeline": "hunyuan_image3_ar",
+      "stages": [
+        {
+          "default_sampling_params": {
+            "detokenize": true,
+            "max_tokens": 1024,
+            "temperature": 0.0,
+            "top_k": 1024,
+            "top_p": 0.95
+          },
+          "devices": "0,1",
+          "enable_expert_parallel": true,
+          "enable_prefix_caching": false,
+          "enforce_eager": true,
+          "gpu_memory_utilization": 0.95,
+          "hf_overrides": {
+            "rope_parameters": {
+              "mrope_section": [
+                0,
+                32,
+                32
+              ],
+              "rope_type": "default"
+            }
+          },
+          "kv_cache_memory_bytes": 1073741824,
+          "max_model_len": 12288,
+          "max_num_batched_tokens": 4096,
+          "max_num_seqs": 1,
+          "stage_id": 0,
+          "tensor_parallel_size": 2,
+          "trust_remote_code": true
+        }
+      ]
+    },
+    "armx": {
+      "async_chunk": false,
+      "pipeline": "hunyuan_image3_ar",
+      "stages": [
+        {
+          "default_sampling_params": {
+            "detokenize": true,
+            "max_tokens": 1024,
+            "temperature": 0.0,
+            "top_k": 1024,
+            "top_p": 0.95
+          },
+          "devices": "0,1",
+          "enable_expert_parallel": true,
+          "enable_prefix_caching": false,
+          "enforce_eager": true,
+          "gpu_memory_utilization": 0.95,
+          "hf_overrides": {
+            "rope_parameters": {
+              "mrope_section": [
+                0,
+                32,
+                32
+              ],
+              "rope_type": "default"
+            }
+          },
+          "kv_cache_memory_bytes": 1073741824,
+          "max_model_len": 12288,
+          "max_num_batched_tokens": 4096,
+          "max_num_seqs": 1,
+          "quantization_config": {
+            "moe": {
+              "weight": "mxfp8"
+            }
+          },
+          "stage_id": 0,
+          "tensor_parallel_size": 2,
+          "trust_remote_code": true
+        }
+      ]
+    }
+  },
+  "global_int8": {
+    "base": "Loaded; first request failed at UnquantizedFusedMoEMethod.forward_native: assert self.moe_kernel is not None",
+    "head": "Same as base; 32 BF16 routed-expert layers, INT8 dense layers"
+  }
+}
