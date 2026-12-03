@@ -1,0 +1,379 @@
+{
+  "commit": "3bc533e127452bb697d7672e408e73d947b5c335",
+  "performance": {
+    "math12": {
+      "bf16": {
+        "input_tokens": 1237,
+        "median": 1.0506240549730137,
+        "min": 1.042526450008154,
+        "max": 1.0648566400632262,
+        "aggregate_output_tok_s": 11.408476284957256
+      },
+      "mxfp8": {
+        "input_tokens": 1237,
+        "median": 1.0146180500159971,
+        "min": 1.0089080199832097,
+        "max": 1.028853140072897,
+        "aggregate_output_tok_s": 11.80313196181098
+      }
+    },
+    "portrait1": {
+      "bf16": {
+        "input_tokens": 1632,
+        "median": 0.19470712001202628,
+        "min": 0.19248373003210872,
+        "max": 0.20599338004831225,
+        "aggregate_output_tok_s": 5.093229269185229
+      },
+      "mxfp8": {
+        "input_tokens": 1632,
+        "median": 0.15074103500228375,
+        "min": 0.1493489999556914,
+        "max": 0.16254319995641708,
+        "aggregate_output_tok_s": 6.560420368951009
+      }
+    },
+    "portrait64": {
+      "bf16": {
+        "input_tokens": 1632,
+        "median": 5.3070720749674365,
+        "min": 5.237798210000619,
+        "max": 5.373406540020369,
+        "aggregate_output_tok_s": 12.05336165964194
+      },
+      "mxfp8": {
+        "input_tokens": 1632,
+        "median": 5.215452699980233,
+        "min": 5.210071390029043,
+        "max": 5.223440059926361,
+        "aggregate_output_tok_s": 12.269763774095482
+      }
+    }
+  },
+  "quality": {
+    "math": {
+      "matched_free_prefix": 0,
+      "n_bf": 32,
+      "n_mx": 32,
+      "aligned": [
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.20848321914672852,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.05632495880126953,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.6911525726318359,
+          "top5_overlap": 4
+        },
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.2724876403808594,
+          "top5_overlap": 4
+        },
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.573634147644043,
+          "top5_overlap": 4
+        },
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.8285360336303711,
+          "top5_overlap": 5
+        },
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.3182411193847656,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 4.76837158203125e-05,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.012907028198242188,
+          "top5_overlap": 3
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.027418136596679688,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0002269744873046875,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.06599617004394531,
+          "top5_overlap": 5
+        }
+      ],
+      "bf_text": " simple text-based art.\n\nAs seen in the image, the text \"2+2=\" is displayed prominently in the center. The characters are rendered in a bold",
+      "mx_text": " fundamental question that delves into the very essence of arithmetic and logic. At its core, \"What is two plus two?\" is an inquiry into the combination of"
+    },
+    "portrait": {
+      "matched_free_prefix": 3,
+      "n_bf": 32,
+      "n_mx": 32,
+      "aligned": [
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.018798828125,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.06027030944824219,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.03754234313964844,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.05688285827636719,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.00144195556640625,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0002288818359375,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.000293731689453125,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.02610015869140625,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.08085250854492188,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.024271011352539062,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.08022117614746094,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.000225067138671875,
+          "top5_overlap": 5
+        }
+      ],
+      "bf_text": "A young woman of East Asian descent is the central subject, positioned slightly to the right of the frame. She is seated on an ornate, vintage-style arm",
+      "mx_text": "A young woman with East Asian features is the central subject, positioned slightly off-center to the right. She is seated on an ornate, vintage-style armchair"
+    },
+    "apple": {
+      "matched_free_prefix": 32,
+      "n_bf": 32,
+      "n_mx": 32,
+      "aligned": [
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.02465057373046875,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.052916526794433594,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.019491195678710938,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.14743518829345703,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.03824615478515625,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0002231597900390625,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.00189208984375,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0005016326904296875,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.000152587890625,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0054607391357421875,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 1.9073486328125e-06,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.11864948272705078,
+          "top5_overlap": 4
+        }
+      ],
+      "bf_text": "A still life composition features a vibrant red apple and a deep blue ceramic mug placed on a light-colored wooden table. The apple, positioned on the left, is",
+      "mx_text": "A still life composition features a vibrant red apple and a deep blue ceramic mug placed on a light-colored wooden table. The apple, positioned on the left, is"
+    },
+    "street": {
+      "matched_free_prefix": 3,
+      "n_bf": 32,
+      "n_mx": 32,
+      "aligned": [
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.018192291259765625,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0025577545166015625,
+          "top5_overlap": 4
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0001373291015625,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.07449531555175781,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.09481620788574219,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.00670623779296875,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.002483367919921875,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.026712417602539062,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.0051441192626953125,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.04019927978515625,
+          "top5_overlap": 5
+        },
+        {
+          "top1": true,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.022693634033203125,
+          "top5_overlap": 5
+        },
+        {
+          "top1": false,
+          "ref_in_top5": true,
+          "abs_delta_ln_p": 0.18224525451660156,
+          "top5_overlap": 5
+        }
+      ],
+      "bf_text": "A low-angle, centered perspective captures a narrow, empty cobblestone street at twilight. The foreground is dominated by the textured surface of the wet cobblestones",
+      "mx_text": "A low-angle view captures a narrow, empty street paved with dark, wet cobblestones that recede into the distance. The stones in the immediate foreground are"
+    }
+  }
+}

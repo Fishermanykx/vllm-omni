@@ -1,0 +1,28 @@
+async_chunk: false
+pipeline: hunyuan_image3_ar
+stages:
+- default_sampling_params:
+    detokenize: true
+    max_tokens: 1024
+    temperature: 0.0
+    top_k: 1024
+    top_p: 0.95
+  devices: 0,1
+  enable_expert_parallel: true
+  enable_prefix_caching: false
+  enforce_eager: true
+  gpu_memory_utilization: 0.95
+  hf_overrides:
+    rope_parameters:
+      mrope_section:
+      - 0
+      - 32
+      - 32
+      rope_type: default
+  kv_cache_memory_bytes: 1073741824
+  max_model_len: 12288
+  max_num_batched_tokens: 4096
+  max_num_seqs: 1
+  stage_id: 0
+  tensor_parallel_size: 2
+  trust_remote_code: true
