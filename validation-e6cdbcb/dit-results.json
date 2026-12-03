@@ -1,0 +1,166 @@
+{
+  "modes": {
+    "bf16": {
+      "warmup_s": 5.8858048300025985,
+      "warm_s": [
+        3.6377393200527877,
+        3.609836730058305,
+        3.6094094400759786
+      ],
+      "median_s": 3.609836730058305,
+      "mem_by_rank": [
+        {
+          "layers": [
+            [
+              [
+                "torch.bfloat16",
+                "torch.bfloat16",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 0,
+          "peak_bytes": 53097527296,
+          "reserved_bytes": 55847157760
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.bfloat16",
+                "torch.bfloat16",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 1,
+          "peak_bytes": 53097527296,
+          "reserved_bytes": 55807311872
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.bfloat16",
+                "torch.bfloat16",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 2,
+          "peak_bytes": 53097527296,
+          "reserved_bytes": 55807311872
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.bfloat16",
+                "torch.bfloat16",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 3,
+          "peak_bytes": 53097527296,
+          "reserved_bytes": 55807311872
+        }
+      ],
+      "warm_rgb_sha256": [
+        "a1b8e46dfa02e3e0c7df6e2b6c93bfe69680e9e2143ce22c2a8a157c975b047c",
+        "a1b8e46dfa02e3e0c7df6e2b6c93bfe69680e9e2143ce22c2a8a157c975b047c",
+        "a1b8e46dfa02e3e0c7df6e2b6c93bfe69680e9e2143ce22c2a8a157c975b047c"
+      ]
+    },
+    "mxfp8": {
+      "warmup_s": 5.612016819999553,
+      "warm_s": [
+        3.1776572200469673,
+        3.15896916994825,
+        3.161890530027449
+      ],
+      "median_s": 3.161890530027449,
+      "mem_by_rank": [
+        {
+          "layers": [
+            [
+              [
+                "torch.float8_e4m3fn",
+                "torch.float8_e4m3fn",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 0,
+          "peak_bytes": 34375559168,
+          "reserved_bytes": 38400950272
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.float8_e4m3fn",
+                "torch.float8_e4m3fn",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 1,
+          "peak_bytes": 34375559168,
+          "reserved_bytes": 38361104384
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.float8_e4m3fn",
+                "torch.float8_e4m3fn",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 2,
+          "peak_bytes": 34375559168,
+          "reserved_bytes": 38361104384
+        },
+        {
+          "layers": [
+            [
+              [
+                "torch.float8_e4m3fn",
+                "torch.float8_e4m3fn",
+                4
+              ],
+              32
+            ]
+          ],
+          "rank": 3,
+          "peak_bytes": 34375559168,
+          "reserved_bytes": 38361104384
+        }
+      ],
+      "warm_rgb_sha256": [
+        "d98ef3e5873f8adf679c78099e35a3069fa39afbfea69b461b6a3410f4ff041b",
+        "d98ef3e5873f8adf679c78099e35a3069fa39afbfea69b461b6a3410f4ff041b",
+        "d98ef3e5873f8adf679c78099e35a3069fa39afbfea69b461b6a3410f4ff041b"
+      ]
+    }
+  },
+  "rgb": {
+    "shape": [
+      1024,
+      1024,
+      3
+    ],
+    "mae": 4.639732678731282,
+    "psnr_db": 27.383233491750836,
+    "ssim": 0.9698799928057263
+  }
+}

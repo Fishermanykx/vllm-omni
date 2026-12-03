@@ -1,0 +1,62 @@
+async_chunk: false
+pipeline: hunyuan_image3_dit
+platforms:
+  npu:
+    stages:
+    - devices: 0,1,2,3
+      gpu_memory_utilization: 0.65
+      max_num_batched_tokens: 32768
+      parallel_config:
+        enable_expert_parallel: true
+        tensor_parallel_size: 4
+      quantization_config:
+        method: online
+        moe:
+          weight: mxfp8
+      stage_id: 0
+  xpu:
+    stages:
+    - devices: 0,1,2,3,4,5,6,7
+      gpu_memory_utilization: 0.9
+      parallel_config:
+        cfg_parallel_size: 1
+        data_parallel_size: 1
+        enable_expert_parallel: true
+        hsdp_replicate_size: 1
+        hsdp_shard_size: -1
+        pipeline_parallel_size: 1
+        ring_degree: 1
+        sequence_parallel_size: 1
+        tensor_parallel_size: 8
+        ulysses_degree: 1
+        use_hsdp: false
+        vae_patch_parallel_size: 1
+      quantization: fp8
+      stage_id: 0
+stages:
+- cache_backend: null
+  cache_config: null
+  default_sampling_params:
+    seed: 42
+  devices: 0,1,2,3
+  enable_cache_dit_summary: false
+  enforce_eager: true
+  gpu_memory_utilization: 0.9
+  max_num_seqs: 1
+  parallel_config:
+    allgather_degree: 1
+    cfg_parallel_size: 1
+    data_parallel_size: 1
+    enable_expert_parallel: true
+    hsdp_replicate_size: 1
+    hsdp_shard_size: -1
+    pipeline_parallel_size: 1
+    ring_degree: 1
+    sequence_parallel_size: 1
+    tensor_parallel_size: 4
+    ulysses_degree: 1
+    use_hsdp: false
+    vae_patch_parallel_size: 1
+  stage_id: 0
+  vae_use_slicing: false
+  vae_use_tiling: false

@@ -1,0 +1,13 @@
+{
+  "MODEL_NAME": "tencent/HunyuanImage-3.0-Instruct-Distil",
+  "PROMPT": "基于图一的logo，参考图二中冰箱贴的材质，制作一个新的冰箱贴",
+  "TEST_IMAGE_URLS": [
+    "https://raw.githubusercontent.com/Tencent-Hunyuan/HunyuanImage-3.0/main/assets/demo_instruct_imgs/input_1_0.png",
+    "https://raw.githubusercontent.com/Tencent-Hunyuan/HunyuanImage-3.0/main/assets/demo_instruct_imgs/input_1_1.png"
+  ],
+  "SEED": 42,
+  "image_git_blob_sha1": {
+    "input_1_0.png": "c2fb0db6578388a3349eed4733a58f5fe3ab9afe",
+    "input_1_1.png": "676fea2dfcf473ced51df5df934cc317f83d2f68"
+  }
+}
