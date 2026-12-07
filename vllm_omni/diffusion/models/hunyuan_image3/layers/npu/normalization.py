@@ -5,6 +5,8 @@
 Independent VAE tiles normalize locally; spatial shards share statistics.
 """
 
+import os
+
 import torch
 import torch.nn.functional as F
 
@@ -17,7 +19,10 @@ def global_group_norm(x: torch.Tensor, norm: torch.nn.GroupNorm, activation: str
     context = VAE_SPATIAL_CONTEXT.get()
     if context is None:
         raise RuntimeError("Global VAE normalization requires an active spatial context")
-    from vllm_omni.platforms.npu.layers.dist_group_norm import dist_group_norm
+    if os.environ.get("VLLM_OMNI_HYIMG3_MINDIESD_DISTGN") == "1":
+        from mindiesd import dist_group_norm
+    else:
+        from vllm_omni.platforms.npu.layers.dist_group_norm import dist_group_norm
 
     return dist_group_norm(
         x,
