@@ -58,6 +58,7 @@ from vllm.model_executor.models.utils import (
 )
 from vllm.v1.attention.backend import AttentionType
 
+from vllm_omni.diffusion import hunyuan_image3_sp8 as sp8
 from vllm_omni.diffusion.attention.backends.abstract import (
     AttentionMetadata,
 )
@@ -70,6 +71,7 @@ from vllm_omni.diffusion.distributed.parallel_state import (
     get_pp_group,
     get_sequence_parallel_rank,
     get_sequence_parallel_world_size,
+    get_ulysses_parallel_world_size,
 )
 from vllm_omni.diffusion.distributed.sp_plan import (
     SequenceParallelInput,
@@ -1482,7 +1484,18 @@ class ImageKVCacheManager:
         key = key.reshape(bs, q_len, kv_head_num_per_rank, head_dim)
         value = value.reshape(bs, q_len, kv_head_num_per_rank, head_dim)
 
-        if uncond_cfg_prefill:
+        prefix = kwargs.get("sp_prefix")
+        if first_step:
+            self._sp_local_cache = None
+        if prefix is not None:
+            assert self._injected_ar_kv is None
+            self.image_kv_cache_map = self.image_kv_cache_lens = None
+            self._sp_local_cache = []
+        local_cache = None if uncond_cfg_prefill else getattr(self, "_sp_local_cache", None)
+        if local_cache is not None:
+            if not first_step:
+                assert local_cache[0].shape[1] + q_len == seq_len
+        elif uncond_cfg_prefill:
             key, value = self._build_neg_ar_kv(key, value, seq_len)
             if self.sp_size > 1:
                 joint_text_query = query
@@ -1521,7 +1534,7 @@ class ImageKVCacheManager:
             repeat_num = head_num_per_rank // kv_head_num_per_rank
             key = repeat_kv(key, repeat_num)
             value = repeat_kv(value, repeat_num)
-            if self.sp_size > 1:
+            if self.sp_size > 1 and local_cache is None:
                 joint_text_key = repeat_kv(joint_text_key, repeat_num)
                 joint_text_value = repeat_kv(joint_text_value, repeat_num)
 
@@ -1529,7 +1542,13 @@ class ImageKVCacheManager:
 
         full_attn_spans = kwargs.get("full_attn_spans", None)
 
-        if self.sp_size <= 1:
+        if local_cache is not None:
+            attn_metadata = AttentionMetadata(
+                attn_mask=attention_mask,
+                full_attn_spans=full_attn_spans,
+                extra={"hy3_sp_prefix": (local_cache, prefix)},
+            )
+        elif self.sp_size <= 1:
             attn_metadata = AttentionMetadata(
                 attn_mask=attention_mask,
                 full_attn_spans=full_attn_spans,
@@ -1544,6 +1563,8 @@ class ImageKVCacheManager:
                 full_attn_spans=full_attn_spans,
             )
         attn_output = self.attn(query, key, value, attn_metadata)
+        if local_cache is not None:
+            assert len(local_cache) == 2
         _layer = getattr(self, "_hy3_layer_idx", None)
         _hy3_dump("image_attn.in.q", query, layer=_layer)
         _hy3_dump("image_attn.in.k", key, layer=_layer)
@@ -1977,6 +1998,15 @@ class HunYuanMLP(nn.Module):
         return x
 
 
+def _physical_expert_id(name: str, expert_id: int) -> int:
+    if not sp8.ENABLED:
+        return expert_id
+    match = re.search(r"layers\.(\d+)\.", name)
+    if match is None:
+        raise ValueError(f"Missing layer ID in expert weight {name}")
+    return sp8.LOGICAL_TO_PHYSICAL[int(match.group(1))][expert_id]
+
+
 class HunYuanSparseMoeBlock(nn.Module):
     def __init__(
         self,
@@ -2058,6 +2088,14 @@ class HunYuanSparseMoeBlock(nn.Module):
             num_redundant_experts=self.n_redundant_experts,
             pcp_size=None if enable_expert_parallel else 1,
         )
+        if sp8.ENABLED:
+            if not enable_expert_parallel or self.n_routed_experts != 64 or not 0 <= layer_id < 32:
+                raise ValueError("HY3_SP8_EP8 requires the 32-layer, 64-expert HunyuanImage 3 MoE")
+            self.register_buffer(
+                "_l2p",
+                torch.tensor(sp8.LOGICAL_TO_PHYSICAL[layer_id], dtype=torch.int32, device="npu"),
+                persistent=False,
+            )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         # NOTE: hidden_states can have either 1D or 2D shape.
@@ -2067,7 +2105,13 @@ class HunYuanSparseMoeBlock(nn.Module):
 
         # router_logits: (num_tokens, n_experts)
         router_logits, _ = self.gate(hidden_states)
-        final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=router_logits)
+        if sp8.ENABLED:
+            token = sp8.expert_route.set(self._l2p)
+        try:
+            final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=router_logits)
+        finally:
+            if sp8.ENABLED:
+                sp8.expert_route.reset(token)
 
         return final_hidden_states.view(orig_shape)
 
@@ -2804,7 +2848,7 @@ class HunyuanImage3Model(nn.Module):
                         loaded_weight_shard,
                         name_mapped,
                         shard_id=shard_id,
-                        expert_id=expert_id,
+                        expert_id=_physical_expert_id(name_mapped, expert_id),
                         return_success=True,
                     )
                     if success:
@@ -2893,6 +2937,25 @@ class HunyuanImage3Model(nn.Module):
         shard_image_size = 0
         shard_padding_size = 0
         origin_query_len = query_lens[0]
+        # Only split a full prefill without injected AR cache.
+        sp_prefix = None
+        if (
+            sp8.ENABLED
+            and sp_world_size == 8
+            and first_step
+            and not uncond_cfg_prefill
+            and not ar_kv_reuse_len
+            and mode == "gen_image"
+            and get_ulysses_parallel_world_size() == sp_world_size
+            and gen_timestep_scatter_index is not None
+            and len(query_lens) >= 1
+            and seq_lens[0] == origin_query_len
+        ):
+            positions = gen_timestep_scatter_index[:, -1]
+            if torch.all(positions == positions[0]):
+                prefix_len = int(positions[0].item())
+                if 0 <= prefix_len < origin_query_len:
+                    sp_prefix = prefix_len
         if sp_world_size > 1:
             assert query_lens[0] == hidden_states.shape[1]
             (
@@ -2909,7 +2972,7 @@ class HunyuanImage3Model(nn.Module):
                 custom_pos_emb,
                 position_ids,
                 num_image_tokens,
-                first_step,
+                first_step and sp_prefix is None,
                 uncond_cfg_prefill=uncond_cfg_prefill,
                 gen_timestep_scatter_index=gen_timestep_scatter_index,
             )
@@ -2990,6 +3053,7 @@ class HunyuanImage3Model(nn.Module):
                 seq_lens=seq_lens,
                 num_image_tokens=num_image_tokens,
                 gen_timestep_scatter_index=gen_timestep_scatter_index,
+                sp_prefix=sp_prefix,
                 shard_image_size=shard_image_size,
                 shard_padding_size=shard_padding_size,
                 uncond_cfg_prefill=uncond_cfg_prefill,

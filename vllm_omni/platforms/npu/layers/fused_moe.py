@@ -21,6 +21,7 @@ from vllm_omni.diffusion.distributed.parallel_state import (
     get_world_group,
 )
 from vllm_omni.diffusion.forward_context import get_forward_context as omni_get_ctx
+from vllm_omni.diffusion.hunyuan_image3_sp8 import expert_route
 
 logger = init_logger(__name__)
 
@@ -335,6 +336,10 @@ def _set_max_tokens(forward_context: Any, hidden_states: torch.Tensor) -> None:
     if pcp_group is None or getattr(pcp_group, "world_size", 1) <= 1:
         return
 
+    if expert_route.get() is not None and pcp_group.world_size == 8 and dp_metadata is None:
+        # Ulysses auto-padding guarantees equal token counts on these eight ranks.
+        forward_context.max_tokens_across_pcp = int(num_tokens_before_pcp)
+        return
     gathered_num_tokens: list[int | None] = [None] * pcp_group.world_size
     torch.distributed.all_gather_object(
         gathered_num_tokens,
@@ -362,7 +367,14 @@ def fused_moe_forward_context_pre_hook(
 
     moe_comm_type = _select_moe_comm_method(vllm_config=omni_get_ctx().vllm_config)
     forward_context.moe_comm_type = moe_comm_type
-    forward_context.moe_comm_method = _MoECommMethods.get(moe_comm_type)
+    method = _MoECommMethods.get(moe_comm_type)
+    if expert_route.get() is not None:
+        from .hunyuan_image3_moe import optimized_method
+
+        if get_ep_group().world_size != 8:
+            raise RuntimeError("HY3_SP8_EP8 requires eight EP ranks")
+        method = optimized_method(method)
+    forward_context.moe_comm_method = method
     forward_context.moe_comm_type_name = moe_comm_type.name if moe_comm_type is not None else None
 
     # Only the element-wise section between the attention output projection and

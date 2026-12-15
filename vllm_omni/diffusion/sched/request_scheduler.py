@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import fields
 from typing import TYPE_CHECKING
 
+from vllm_omni.diffusion import hunyuan_image3_sp8 as sp8
 from vllm_omni.diffusion.request import OmniDiffusionRequest
 from vllm_omni.diffusion.sched.base_scheduler import BaseScheduler
 from vllm_omni.diffusion.sched.interface import (
@@ -26,6 +27,14 @@ _REQUEST_BATCH_SAMPLING_PARAMS_KEY_FIELD_NAMES = frozenset(
 
 class RequestScheduler(BaseScheduler):
     """Diffusion scheduler with vLLM-style waiting/running queues."""
+
+    def _can_schedule_waiting(self, state):
+        if not super()._can_schedule_waiting(state):
+            return False
+        if not sp8.ENABLED or not self._running:
+            return True
+        current = sp8.batch_key(state.req)
+        return current is not None and current == sp8.batch_key(self._request_states[self._running[0]].req)
 
     def _build_sampling_params_key(self, request: OmniDiffusionRequest) -> RequestBatchSamplingParamsKey:
         """Build a request-batch compatibility key from sampling parameters."""

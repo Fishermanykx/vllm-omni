@@ -359,6 +359,17 @@ class UlyssesParallelAttention:
                 key = torch.cat([key, joint_tensor_key], dim=1)
                 value = torch.cat([value, joint_tensor_value], dim=1)
 
+        # After all-to-all, each rank owns all tokens for just its KV heads.
+        prefix_state = (getattr(attn_metadata, "extra", None) or {}).get("hy3_sp_prefix")
+        if prefix_state is not None:
+            assert not use_ring and not is_joint
+            cache, prefix_len = prefix_state
+            if prefix_len is not None:
+                cache[:] = [x[:, :prefix_len].contiguous() for x in (key, value)]
+            else:
+                key = torch.cat((cache[0], key), dim=1)
+                value = torch.cat((cache[1], value), dim=1)
+
         ctx = _UlyssesCtx(
             name=self.name,
             ulysses_pg=self._ulysses_pg,

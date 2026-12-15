@@ -5,7 +5,6 @@ import base64
 import copy
 import io
 import logging
-import os
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -23,11 +22,12 @@ from vllm.config.vllm import get_current_vllm_config
 from vllm.model_executor.models.utils import AutoWeightsLoader, WeightsMapper
 from vllm.transformers_utils.config import get_config
 
+from vllm_omni.diffusion import hunyuan_image3_sp8 as sp8
 from vllm_omni.diffusion.data import DiffusionOutput, OmniDiffusionConfig
 from vllm_omni.diffusion.distributed.utils import get_local_device
 from vllm_omni.diffusion.forward_context import set_forward_context_denoise_step_idx
-from vllm_omni.diffusion.models.hunyuan_image3.hunyuan_image3_transformer import _hy3_dump, _hy3_set_active
 from vllm_omni.diffusion.model_loader.diffusers_loader import DiffusersPipelineLoader
+from vllm_omni.diffusion.models.hunyuan_image3.hunyuan_image3_transformer import _hy3_dump, _hy3_set_active
 from vllm_omni.diffusion.models.interface import SupportImageInput, SupportsComponentDiscovery
 from vllm_omni.diffusion.profiler.diffusion_pipeline_profiler import (
     DiffusionPipelineProfilerMixin,
@@ -508,7 +508,7 @@ class HunyuanImage3Pipeline(
     DiffusionPipelineProfilerMixin,
 ):
     supports_step_execution: ClassVar[bool] = True
-    supports_request_batch = False
+    supports_request_batch = sp8.ENABLED
     support_image_input = True
     _dit_modules: ClassVar[list[str]] = ["model"]
     _encoder_modules: ClassVar[list[str]] = ["vision_model"]
@@ -1142,6 +1142,9 @@ class HunyuanImage3Pipeline(
     @staticmethod
     def get_pos_emb(custom_pos_emb, position_ids):
         cos, sin = custom_pos_emb
+        if cos.shape[0] == 1 and position_ids.shape[0] > 1:
+            cos = cos.expand(position_ids.shape[0], *cos.shape[1:]).contiguous()
+            sin = sin.expand(position_ids.shape[0], *sin.shape[1:]).contiguous()
         cos = real_batched_index_select(cos, dim=1, idx=position_ids)
         sin = real_batched_index_select(sin, dim=1, idx=position_ids)
         return cos, sin
@@ -1564,7 +1567,7 @@ class HunyuanImage3Pipeline(
 
             if batch_cot_text is not None:
                 if isinstance(batch_cot_text, str):
-                    batch_cot_text = [batch_cot_text]
+                    batch_cot_text = [batch_cot_text] * batch_size
                 else:
                     assert isinstance(batch_cot_text, list) and len(batch_cot_text) == batch_size, (
                         "`cot_text` should be a string or a list of strings with the same length as `prompt`."
@@ -1572,7 +1575,7 @@ class HunyuanImage3Pipeline(
 
             if batch_system_prompt is not None:
                 if isinstance(batch_system_prompt, str):
-                    batch_system_prompt = [batch_system_prompt]
+                    batch_system_prompt = [batch_system_prompt] * batch_size
                 else:
                     assert isinstance(batch_system_prompt, list) and len(batch_system_prompt) == batch_size, (
                         "`system_prompts` should be a string or a list of strings with the same length as `prompt`."
@@ -1630,6 +1633,8 @@ class HunyuanImage3Pipeline(
             drop_think=drop_think,
         )
         output, sections = out["output"], out["sections"]
+        if sp8.ENABLED and output.tokens.shape[0] != batch_size * cfg_factor[mode]:
+            raise ValueError("Unexpected HunyuanImage 3 token batch size")
 
         # 4. Encode conditional images
         # Skip encoding if AR KV reuse is enabled
@@ -2713,7 +2718,47 @@ class HunyuanImage3Pipeline(
             stage_durations=getattr(self, "stage_durations", None),
         )
 
-    def forward(
+    def forward(self, req: DiffusionRequestBatch, *args, **kwargs) -> DiffusionOutput | list[DiffusionOutput]:
+        from types import SimpleNamespace
+
+        if not self.supports_request_batch:
+            return self._single(req, *args, **kwargs)
+        n = req.num_reqs
+        if n == 1:
+            return [self._single(req, *args, **kwargs)]
+        key = sp8.batch_key(req.requests[0])
+        if not self._latent_only or key is None or any(sp8.batch_key(r) != key for r in req.requests[1:]):
+            raise ValueError("HunyuanImage 3 batching requires identical text-only DiT inputs")
+
+        # Share conditioning parameters but retain an independent RNG per request.
+        params = copy.copy(req.sampling_params_list[0])
+        params.generator = req.collate_request_generators(1, None)
+        if not isinstance(params.generator, list) or len(params.generator) != n:
+            raise ValueError("Expected one generator per HunyuanImage 3 request")
+        proxy = SimpleNamespace(prompts=req.prompts, sampling_params=params, request_id=req.request_id)
+        merged = self._single(proxy, *args, **kwargs)
+        values = merged.output["payload"]["latents"]
+        if len(values) != n:
+            raise RuntimeError(f"Expected {n} latents, got {len(values)}")
+        outputs = []
+        for j in range(n):
+            meta = copy.deepcopy(merged.output["metadata"])
+            text = meta.get("text", {})
+            if isinstance(text.get("ar_generated_text"), list):
+                text["ar_generated_text"] = text["ar_generated_text"][j]
+            for name, value in list(meta.items()):
+                if isinstance(value, list) and len(value) == n:
+                    meta[name] = value[j]
+            outputs.append(
+                DiffusionOutput(
+                    output={"payload": {"latents": values[j].clone()}, "metadata": meta},
+                    stage_durations=merged.stage_durations,
+                    to_cpu=True,
+                )
+            )
+        return outputs
+
+    def _single(
         self,
         req: DiffusionRequestBatch,
         prompt: str | list[str] = "",
@@ -2894,7 +2939,7 @@ class HunyuanImage3Pipeline(
                     _hy3_dump(f"pipeline.tokenizer_output.{_tk}", _v)
 
         outputs = self._generate(**model_inputs, **kwargs)
-        result = outputs[0]
+        result = outputs if self.supports_request_batch and self._latent_only and len(req.prompts) > 1 else outputs[0]
         # -------- HY3 DUMP: _generate 输出（VAE 后的最终 image / latents） --------
         _hy3_dump(
             "pipeline.generate_result_summary",
