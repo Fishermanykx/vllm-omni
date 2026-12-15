@@ -1,0 +1,6 @@
+[('vllm-omni', '0.35.0rc2.dev69+ge4e622cce.npu'), ('torchsde', '0.2.6'), ('mindiesd', '3.3.4'), ('torch-einops-utils', '0.2.11'), ('torch_c_dlpack_ext', '0.1.5'), ('torch', '2.13.0+cpu'), ('torchaudio', '2.11.0+cpu'), ('vllm_ascend', '0.30.0.post2.dev232+ge1ee54b6c'), ('torchvision', '0.28.0+cpu'), ('torch_npu', '2.13.0.post1'), ('vllm', '0.35.0+empty')]
+e1ee54b6c8d540091511bc13b51c16097e3a79ea
+4cc0dd4cb95e7cbe783e2532778520cfda95b914
+cann-9.3.0.P253
+
+Omni source override 99bbb851147b64a8d316cd91227b9b5cd1a236bb (installed distribution metadata above).

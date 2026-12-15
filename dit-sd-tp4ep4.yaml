@@ -1,0 +1,205 @@
+async_chunk: false
+pipeline: hunyuan_image3_dit
+platforms:
+  npu:
+    stages:
+    - additional_config:
+        fused_moe:
+          backend: mindiesd
+      devices: 0,1,2,3
+      gpu_memory_utilization: 0.65
+      max_num_batched_tokens: 32768
+      parallel_config:
+        allgather_degree: 1
+        enable_expert_parallel: true
+        ring_degree: 1
+        sequence_parallel_size: 1
+        tensor_parallel_size: 4
+        ulysses_degree: 1
+      quantization_config:
+        ignore: &id001
+        - layers.0.self_attn.qkv_proj
+        - layers.0.self_attn.o_proj
+        - layers.0.mlp.shared_mlp.gate_up_proj
+        - layers.0.mlp.shared_mlp.down_proj
+        - layers.1.self_attn.qkv_proj
+        - layers.1.self_attn.o_proj
+        - layers.1.mlp.shared_mlp.gate_up_proj
+        - layers.1.mlp.shared_mlp.down_proj
+        - layers.2.self_attn.qkv_proj
+        - layers.2.self_attn.o_proj
+        - layers.2.mlp.shared_mlp.gate_up_proj
+        - layers.2.mlp.shared_mlp.down_proj
+        - layers.3.self_attn.qkv_proj
+        - layers.3.self_attn.o_proj
+        - layers.3.mlp.shared_mlp.gate_up_proj
+        - layers.3.mlp.shared_mlp.down_proj
+        - layers.4.self_attn.qkv_proj
+        - layers.4.self_attn.o_proj
+        - layers.4.mlp.shared_mlp.gate_up_proj
+        - layers.4.mlp.shared_mlp.down_proj
+        - layers.5.self_attn.qkv_proj
+        - layers.5.self_attn.o_proj
+        - layers.5.mlp.shared_mlp.gate_up_proj
+        - layers.5.mlp.shared_mlp.down_proj
+        - layers.6.self_attn.qkv_proj
+        - layers.6.self_attn.o_proj
+        - layers.6.mlp.shared_mlp.gate_up_proj
+        - layers.6.mlp.shared_mlp.down_proj
+        - layers.7.self_attn.qkv_proj
+        - layers.7.self_attn.o_proj
+        - layers.7.mlp.shared_mlp.gate_up_proj
+        - layers.7.mlp.shared_mlp.down_proj
+        - layers.8.self_attn.qkv_proj
+        - layers.8.self_attn.o_proj
+        - layers.8.mlp.shared_mlp.gate_up_proj
+        - layers.8.mlp.shared_mlp.down_proj
+        - layers.9.self_attn.qkv_proj
+        - layers.9.self_attn.o_proj
+        - layers.9.mlp.shared_mlp.gate_up_proj
+        - layers.9.mlp.shared_mlp.down_proj
+        - layers.10.self_attn.qkv_proj
+        - layers.10.self_attn.o_proj
+        - layers.10.mlp.shared_mlp.gate_up_proj
+        - layers.10.mlp.shared_mlp.down_proj
+        - layers.11.self_attn.qkv_proj
+        - layers.11.self_attn.o_proj
+        - layers.11.mlp.shared_mlp.gate_up_proj
+        - layers.11.mlp.shared_mlp.down_proj
+        - layers.12.self_attn.qkv_proj
+        - layers.12.self_attn.o_proj
+        - layers.12.mlp.shared_mlp.gate_up_proj
+        - layers.12.mlp.shared_mlp.down_proj
+        - layers.13.self_attn.qkv_proj
+        - layers.13.self_attn.o_proj
+        - layers.13.mlp.shared_mlp.gate_up_proj
+        - layers.13.mlp.shared_mlp.down_proj
+        - layers.14.self_attn.qkv_proj
+        - layers.14.self_attn.o_proj
+        - layers.14.mlp.shared_mlp.gate_up_proj
+        - layers.14.mlp.shared_mlp.down_proj
+        - layers.15.self_attn.qkv_proj
+        - layers.15.self_attn.o_proj
+        - layers.15.mlp.shared_mlp.gate_up_proj
+        - layers.15.mlp.shared_mlp.down_proj
+        - layers.16.self_attn.qkv_proj
+        - layers.16.self_attn.o_proj
+        - layers.16.mlp.shared_mlp.gate_up_proj
+        - layers.16.mlp.shared_mlp.down_proj
+        - layers.17.self_attn.qkv_proj
+        - layers.17.self_attn.o_proj
+        - layers.17.mlp.shared_mlp.gate_up_proj
+        - layers.17.mlp.shared_mlp.down_proj
+        - layers.18.self_attn.qkv_proj
+        - layers.18.self_attn.o_proj
+        - layers.18.mlp.shared_mlp.gate_up_proj
+        - layers.18.mlp.shared_mlp.down_proj
+        - layers.19.self_attn.qkv_proj
+        - layers.19.self_attn.o_proj
+        - layers.19.mlp.shared_mlp.gate_up_proj
+        - layers.19.mlp.shared_mlp.down_proj
+        - layers.20.self_attn.qkv_proj
+        - layers.20.self_attn.o_proj
+        - layers.20.mlp.shared_mlp.gate_up_proj
+        - layers.20.mlp.shared_mlp.down_proj
+        - layers.21.self_attn.qkv_proj
+        - layers.21.self_attn.o_proj
+        - layers.21.mlp.shared_mlp.gate_up_proj
+        - layers.21.mlp.shared_mlp.down_proj
+        - layers.22.self_attn.qkv_proj
+        - layers.22.self_attn.o_proj
+        - layers.22.mlp.shared_mlp.gate_up_proj
+        - layers.22.mlp.shared_mlp.down_proj
+        - layers.23.self_attn.qkv_proj
+        - layers.23.self_attn.o_proj
+        - layers.23.mlp.shared_mlp.gate_up_proj
+        - layers.23.mlp.shared_mlp.down_proj
+        - layers.24.self_attn.qkv_proj
+        - layers.24.self_attn.o_proj
+        - layers.24.mlp.shared_mlp.gate_up_proj
+        - layers.24.mlp.shared_mlp.down_proj
+        - layers.25.self_attn.qkv_proj
+        - layers.25.self_attn.o_proj
+        - layers.25.mlp.shared_mlp.gate_up_proj
+        - layers.25.mlp.shared_mlp.down_proj
+        - layers.26.self_attn.qkv_proj
+        - layers.26.self_attn.o_proj
+        - layers.26.mlp.shared_mlp.gate_up_proj
+        - layers.26.mlp.shared_mlp.down_proj
+        - layers.27.self_attn.qkv_proj
+        - layers.27.self_attn.o_proj
+        - layers.27.mlp.shared_mlp.gate_up_proj
+        - layers.27.mlp.shared_mlp.down_proj
+        - layers.28.self_attn.qkv_proj
+        - layers.28.self_attn.o_proj
+        - layers.28.mlp.shared_mlp.gate_up_proj
+        - layers.28.mlp.shared_mlp.down_proj
+        - layers.29.self_attn.qkv_proj
+        - layers.29.self_attn.o_proj
+        - layers.29.mlp.shared_mlp.gate_up_proj
+        - layers.29.mlp.shared_mlp.down_proj
+        - layers.30.self_attn.qkv_proj
+        - layers.30.self_attn.o_proj
+        - layers.30.mlp.shared_mlp.gate_up_proj
+        - layers.30.mlp.shared_mlp.down_proj
+        - layers.31.self_attn.qkv_proj
+        - layers.31.self_attn.o_proj
+        - layers.31.mlp.shared_mlp.gate_up_proj
+        - layers.31.mlp.shared_mlp.down_proj
+        moe:
+          weight: mxfp8
+      stage_id: 0
+      vae_use_tiling: true
+  xpu:
+    stages:
+    - devices: 0,1,2,3,4,5,6,7
+      gpu_memory_utilization: 0.9
+      parallel_config:
+        cfg_parallel_size: 1
+        data_parallel_size: 1
+        enable_expert_parallel: true
+        hsdp_replicate_size: 1
+        hsdp_shard_size: -1
+        pipeline_parallel_size: 1
+        ring_degree: 1
+        sequence_parallel_size: 1
+        tensor_parallel_size: 8
+        ulysses_degree: 1
+        use_hsdp: false
+        vae_patch_parallel_size: 1
+      quantization: fp8
+      stage_id: 0
+stages:
+- additional_config:
+    fused_moe:
+      backend: mindiesd
+  cache_backend: null
+  cache_config: null
+  default_sampling_params:
+    seed: 42
+  devices: 0,1,2,3
+  enable_cache_dit_summary: false
+  enforce_eager: true
+  gpu_memory_utilization: 0.9
+  max_num_seqs: 1
+  parallel_config:
+    allgather_degree: 1
+    cfg_parallel_size: 1
+    data_parallel_size: 1
+    enable_expert_parallel: true
+    hsdp_replicate_size: 1
+    hsdp_shard_size: -1
+    pipeline_parallel_size: 1
+    ring_degree: 1
+    sequence_parallel_size: 1
+    tensor_parallel_size: 4
+    ulysses_degree: 1
+    use_hsdp: false
+    vae_patch_parallel_size: 1
+  quantization_config:
+    ignore: *id001
+    moe:
+      weight: mxfp8
+  stage_id: 0
+  vae_use_slicing: false
+  vae_use_tiling: true

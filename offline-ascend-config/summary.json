@@ -1,0 +1,29 @@
+{
+  "requests": 3,
+  "e2e_median_ms": 2444.95997,
+  "dit_per_step_mean_ms": 220.41236208333333,
+  "vae_median_ms": 290.07165,
+  "peak_alloc_gib": 85.86243724822998,
+  "proof": [
+    {
+      "offline_expert_layers": 32,
+      "modelslim_mxfp8_routers": 32,
+      "router_scheme": "AscendW8A8MXFP8DynamicLinearMethod"
+    },
+    {
+      "offline_expert_layers": 32,
+      "modelslim_mxfp8_routers": 32,
+      "router_scheme": "AscendW8A8MXFP8DynamicLinearMethod"
+    },
+    {
+      "offline_expert_layers": 32,
+      "modelslim_mxfp8_routers": 32,
+      "router_scheme": "AscendW8A8MXFP8DynamicLinearMethod"
+    },
+    {
+      "offline_expert_layers": 32,
+      "modelslim_mxfp8_routers": 32,
+      "router_scheme": "AscendW8A8MXFP8DynamicLinearMethod"
+    }
+  ]
+}

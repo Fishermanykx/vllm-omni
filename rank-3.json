@@ -1,0 +1,1 @@
+{"rank": 3, "sp_rank": 1, "cfg_rank": 1, "ep_size": 4, "cosine": 0.9999905228614807, "min_token_cosine": 0.9999896287918091, "prefix": 3, "valid_image_rows": 2, "padded_image_rows": 1, "padding_nonzero": 0}

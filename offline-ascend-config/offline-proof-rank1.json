@@ -1,0 +1,1 @@
+{"offline_expert_layers": 32, "modelslim_mxfp8_routers": 32, "router_scheme": "AscendW8A8MXFP8DynamicLinearMethod"}

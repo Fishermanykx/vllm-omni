@@ -1,0 +1,4 @@
+{"id": "0-fused", "block": -1, "mode": "fused", "warmup": true, "rope": true, "rms": true, "e2e_ms": 6616.62156}
+{"id": "1-fused", "block": 0, "mode": "fused", "warmup": false, "rope": true, "rms": true, "e2e_ms": 2437.81087, "image_sha256": "5990a9457b27265764af82132f3d21000ccb59b4ee8808e8bf17ddae7f544d31"}
+{"id": "2-fused", "block": 1, "mode": "fused", "warmup": false, "rope": true, "rms": true, "e2e_ms": 2445.09725}
+{"id": "3-fused", "block": 2, "mode": "fused", "warmup": false, "rope": true, "rms": true, "e2e_ms": 2444.95997}
