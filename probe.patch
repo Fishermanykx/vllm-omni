@@ -1,0 +1,64 @@
+--- a/vllm_omni/diffusion/models/hunyuan_image3/hunyuan_image3_transformer.py
++++ b/vllm_omni/diffusion/models/hunyuan_image3/hunyuan_image3_transformer.py
+@@ -3427,6 +3427,28 @@
+             tc_prev_pred = None
+             tc_cnt = 0
+ 
++        import json as _bench_json
++        import os as _bench_os
++        import time as _bench_time
++        _bench_rank = torch.distributed.get_rank()
++        _bench_tag = _bench_os.environ["DIT_BENCH_TAG"]
++        with open(f"cfg-{_bench_rank}.jsonl","a") as f:
++            print(_bench_json.dumps(dict(distilled=self.model.config.cfg_distilled, cfg_ready=cfg_parallel_ready, guidance=self._guidance_scale)),file=f)
++        if not getattr(self, "_bench_verified_experts", False):
++            _experts = [
++                (name, type(module.quant_method).__name__, str(module.w13_weight.dtype), str(module.w2_weight.dtype))
++                for name, module in self.model.named_modules()
++                if hasattr(module, "w13_weight") and hasattr(module, "w2_weight")
++            ]
++            assert len(_experts) == 32 and all(
++                gate == down == "torch.float8_e4m3fn" for _, _, gate, down in _experts
++            ), f"Expected 32 online MXFP8 MoE layers on rank {_bench_rank}, got {_experts}"
++            with open(f"{_bench_tag}-evidence-{_bench_rank}.json", "w") as dest:
++                _bench_json.dump(_experts, dest)
++            self._bench_verified_experts = True
++        torch.npu.synchronize()
++        torch.npu.reset_peak_memory_stats()
++        _bench_start = _bench_time.perf_counter()
+         with self.progress_bar(total=num_inference_steps) as progress_bar, _clear_denoise_progress_on_exit():
+             for i, t in enumerate(timesteps):
+                 if scheduled_total is None:
+@@ -3537,6 +3559,12 @@
+                 if i == len(timesteps) - 1 or ((i + 1) > num_warmup_steps and (i + 1) % self.scheduler.order == 0):
+                     progress_bar.update()
+ 
++        torch.npu.synchronize()
++        _bench_elapsed = _bench_time.perf_counter() - _bench_start
++        with open(f"{_bench_tag}-denoise-{_bench_rank}.jsonl", "a") as dest:
++            print(_bench_json.dumps({"seconds": _bench_elapsed,
++                "peak_allocated_bytes": torch.npu.max_memory_allocated(),
++                "peak_reserved_bytes": torch.npu.max_memory_reserved()}), file=dest)
+         if hasattr(self.vae.config, "scaling_factor") and self.vae.config.scaling_factor:
+             latents = latents / self.vae.config.scaling_factor
+         if hasattr(self.vae.config, "shift_factor") and self.vae.config.shift_factor:
+--- a/vllm_omni/platforms/npu/layers/moe/mindiesd_moe.py
++++ b/vllm_omni/platforms/npu/layers/moe/mindiesd_moe.py
+@@ -292,6 +292,17 @@
+ 
+     def _forward_independent_sp(self, hidden_states, router_logits, layout):
+         """Shard each replicated prefix within its SP group before dispatching independent EP inputs."""
++        import json
++        from vllm_omni.diffusion.distributed.parallel_state import get_cfg_group, get_dp_group
++        if not hasattr(self, "_probe_count"):
++            self._probe_count = 0
++        self._probe_count += 1
++        if self._probe_count <= 8:
++            record = dict(rank=torch.distributed.get_rank(), cfg=get_cfg_group().rank_in_group, dp=get_dp_group().rank_in_group, sp=self.sp.rank_in_group, ep=self.ep.world_size, prefix=layout.prefix_tokens, valid=layout.valid_tokens, padded=layout.padded_tokens, call=self._probe_count)
++            if self._probe_count == 1:
++                record["sample"] = hidden_states[:layout.prefix_tokens].float().sum().item()
++            with open(f"layout-{record['rank']}.jsonl", "a") as f:
++                print(json.dumps(record),file=f)
+         prefix = layout.prefix_tokens
+         width = (prefix + self.sp.world_size - 1) // self.sp.world_size
+         start = self.sp.rank_in_group * width
