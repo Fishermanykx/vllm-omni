@@ -1142,6 +1142,9 @@ class HunyuanImage3Pipeline(
     @staticmethod
     def get_pos_emb(custom_pos_emb, position_ids):
         cos, sin = custom_pos_emb
+        if cos.shape[0] == 1 and position_ids.shape[0] > 1:
+            cos = cos.expand(position_ids.shape[0], *cos.shape[1:]).contiguous()
+            sin = sin.expand(position_ids.shape[0], *sin.shape[1:]).contiguous()
         cos = real_batched_index_select(cos, dim=1, idx=position_ids)
         sin = real_batched_index_select(sin, dim=1, idx=position_ids)
         return cos, sin
@@ -1564,7 +1567,7 @@ class HunyuanImage3Pipeline(
 
             if batch_cot_text is not None:
                 if isinstance(batch_cot_text, str):
-                    batch_cot_text = [batch_cot_text]
+                    batch_cot_text = [batch_cot_text] * batch_size
                 else:
                     assert isinstance(batch_cot_text, list) and len(batch_cot_text) == batch_size, (
                         "`cot_text` should be a string or a list of strings with the same length as `prompt`."
@@ -1572,7 +1575,7 @@ class HunyuanImage3Pipeline(
 
             if batch_system_prompt is not None:
                 if isinstance(batch_system_prompt, str):
-                    batch_system_prompt = [batch_system_prompt]
+                    batch_system_prompt = [batch_system_prompt] * batch_size
                 else:
                     assert isinstance(batch_system_prompt, list) and len(batch_system_prompt) == batch_size, (
                         "`system_prompts` should be a string or a list of strings with the same length as `prompt`."
@@ -2713,6 +2716,32 @@ class HunyuanImage3Pipeline(
             stage_durations=getattr(self, "stage_durations", None),
         )
 
+    def _same_case_rows(self, req: DiffusionRequestBatch) -> int:
+        """Benchmark a single DiT request replicated across a TP4 batch."""
+        rows_file = os.getenv("HY3_SAME_CASE_ROWS_FILE")
+        if rows_file:
+            if req.is_dummy_run():
+                return 1
+            # The sweep updates this file only between completed requests.
+            with open(rows_file, encoding="utf-8") as stream:
+                rows = int(stream.read().strip())
+        else:
+            rows = int(os.getenv("HY3_SAME_CASE_BATCH", "1"))
+            if rows == 1 or req.is_dummy_run():
+                return 1
+        if not 1 <= rows <= 16:
+            raise ValueError("Same-case batch size must be between 1 and 16")
+        parallel = self.od_config.parallel_config
+        if (
+            not self._latent_only
+            or req.num_reqs != 1
+            or parallel.tensor_parallel_size != 4
+            or parallel.sequence_parallel_size not in (None, 1)
+            or parallel.enable_expert_parallel
+        ):
+            raise ValueError("Same-case batching requires one standalone TP4 DiT request without SP or EP")
+        return rows
+
     def forward(
         self,
         req: DiffusionRequestBatch,
@@ -2819,6 +2848,24 @@ class HunyuanImage3Pipeline(
                 }
         _hy3_dump("pipeline.ar_kv_kwargs_summary", _ar_kv_summary)
 
+        rows = self._same_case_rows(req)
+        if rows > 1:
+            if ar_kv_kwargs or not isinstance(prompt, list) or len(prompt) != 1:
+                raise ValueError("Same-case batching expects a single prompt without injected AR KV")
+            if isinstance(generator, list) and len(generator) == 1:
+                generator = generator[0]
+            if not isinstance(generator, torch.Generator):
+                raise ValueError("Same-case batching requires one seeded generator")
+            state = generator.get_state()
+            generator = [torch.Generator(device=generator.device).set_state(state) for _ in range(rows)]
+            prompt = prompt * rows
+            if cot_text is not None:
+                cot_text = cot_text * rows
+            if batch_cond_image_info is not None:
+                batch_cond_image_info = [copy.deepcopy(batch_cond_image_info[0]) for _ in range(rows)]
+            if batch_external_cond_vae_images is not None:
+                batch_external_cond_vae_images = batch_external_cond_vae_images * rows
+
         model_inputs = self.prepare_model_inputs(
             prompt=prompt,
             cot_text=cot_text,
@@ -2894,7 +2941,14 @@ class HunyuanImage3Pipeline(
                     _hy3_dump(f"pipeline.tokenizer_output.{_tk}", _v)
 
         outputs = self._generate(**model_inputs, **kwargs)
-        result = outputs[0]
+        if rows > 1:
+            if outputs.ndim != 4 or outputs.shape[0] != rows:
+                raise RuntimeError(f"Expected {rows} DiT latents, got {outputs.shape}")
+            logger.info("TP4 same-case batch=%d latent_shape=%s", rows, tuple(outputs.shape))
+            # The HTTP caller submitted one request. Return only its first latent and metadata.
+            result = outputs[0].clone()
+        else:
+            result = outputs[0]
         # -------- HY3 DUMP: _generate 输出（VAE 后的最终 image / latents） --------
         _hy3_dump(
             "pipeline.generate_result_summary",
@@ -2921,7 +2975,7 @@ class HunyuanImage3Pipeline(
         if return_postprocess_meta:
             _set_postprocess_meta(
                 metadata,
-                postprocess_meta[0] if len(postprocess_meta) == 1 else postprocess_meta,
+                postprocess_meta[0] if rows > 1 or len(postprocess_meta) == 1 else postprocess_meta,
             )
         if not self._latent_only and infer_align_image_size and isinstance(result, list):
             for index, target in enumerate(postprocess_meta):
