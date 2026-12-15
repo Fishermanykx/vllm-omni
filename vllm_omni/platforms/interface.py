@@ -105,6 +105,29 @@ class OmniPlatform(Platform):
         return None
 
     @classmethod
+    def get_diffusion_model_impl_qualname(cls, model_name: str) -> str:
+        """Get the fully qualified name of a diffusion model implementation.
+
+        Allows a platform to swap a model component (for example a linear
+        layer) with a platform specific implementation without touching the
+        model code. Platforms override this and fall back to :meth:`super`
+        for the names they do not care about.
+
+        Args:
+            model_name: logical name of the component, e.g.
+                ``"hunyuan_row_parallel_linear"``.
+
+        Returns:
+            Fully qualified class path of the implementation.
+        """
+        if model_name == "hunyuan_row_parallel_linear":
+            return (
+                "vllm_omni.diffusion.models.hunyuan_image3.hunyuan_row_parallel_linear."
+                "HunyuanRowParallelLinearDefault"
+            )
+        raise NotImplementedError(f"Unknown diffusion model implementation: {model_name}")
+
+    @classmethod
     def get_diffusion_attn_backend_cls(
         cls,
         selected_backend: str | None,

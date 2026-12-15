@@ -35,7 +35,8 @@ Key optimizations over the original HuggingFace-style implementation:
 - Data parallel support for multi-GPU ViT inference
 """
 
-from collections.abc import Iterable
+import os
+from collections.abc import Callable, Iterable
 
 import torch
 import torch.nn as nn
@@ -50,7 +51,41 @@ from vllm.model_executor.layers.linear import (
 )
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
-from vllm.model_executor.models.vision import is_vit_use_data_parallel
+
+try:
+    import torch_npu  # pyright: ignore[reportMissingImports]
+except ImportError:
+    torch_npu = None
+
+
+_FUSED_VIT_ENV = "VLLM_OMNI_HUNYUAN_IMAGE3_FUSED_VIT"
+_VIT_DATA_PARALLEL_ENV = "VLLM_OMNI_HUNYUAN_IMAGE3_VIT_DATA_PARALLEL"
+_DISABLED_VALUES = frozenset({"0", "false", "no", "off", "disabled", "disable"})
+
+
+def is_hunyuan_image3_fused_vit_enabled() -> bool:
+    """Return whether HunyuanImage3 NPU ViT operator fusion is enabled."""
+    return os.environ.get(_FUSED_VIT_ENV, "").strip().lower() not in _DISABLED_VALUES
+
+
+def is_hunyuan_image3_vit_data_parallel_enabled() -> bool:
+    """Return whether the HunyuanImage3 ViT runs in data-parallel mode.
+
+    Enabled by default: the ViT linear layers are built with ``disable_tp=True``
+    so every rank keeps a full replica of the weights and the ViT is executed
+    data-parallel across the TP group. Set
+    ``VLLM_OMNI_HUNYUAN_IMAGE3_VIT_DATA_PARALLEL=0`` before starting the process
+    to shard the ViT over the model tensor-parallel group instead.
+    """
+    return os.environ.get(_VIT_DATA_PARALLEL_ENV, "").strip().lower() not in _DISABLED_VALUES
+
+
+def _get_hunyuan_image3_vit_npu_op(name: str) -> Callable[..., object] | None:
+    """Return an enabled torch-npu ViT operator, or ``None`` for fallback."""
+    if not is_hunyuan_image3_fused_vit_enabled() or torch_npu is None:
+        return None
+    op = getattr(torch_npu, name, None)
+    return op if callable(op) else None
 
 
 class Config:
@@ -146,7 +181,7 @@ class Siglip2Attention(nn.Module):
         self.head_dim = self.embed_dim // self.num_heads
         self.scale = self.head_dim**-0.5
 
-        use_data_parallel = is_vit_use_data_parallel()
+        use_data_parallel = is_hunyuan_image3_vit_data_parallel_enabled()
         self.qkv_proj = QKVParallelLinear(
             hidden_size=self.embed_dim,
             head_size=self.head_dim,
@@ -186,20 +221,44 @@ class Siglip2Attention(nn.Module):
         seq_length = hidden_states.shape[0]
 
         qkv, _ = self.qkv_proj(hidden_states)
-        q, k, v = qkv.chunk(3, dim=-1)
-
-        q = q.view(seq_length, self.num_heads_per_partition, self.head_dim)
-        k = k.view(seq_length, self.num_heads_per_partition, self.head_dim)
-        v = v.view(seq_length, self.num_heads_per_partition, self.head_dim)
-
-        max_seqlen = (cu_seqlens[1:] - cu_seqlens[:-1]).max()
-        attn_output = self.attn(
-            query=q.unsqueeze(0),
-            key=k.unsqueeze(0),
-            value=v.unsqueeze(0),
-            cu_seqlens=cu_seqlens,
-            max_seqlen=max_seqlen,
+        qkv = (
+            qkv.view(
+                seq_length,
+                3,
+                self.num_heads_per_partition,
+                self.head_dim,
+            )
+            .permute(1, 0, 2, 3)
+            .contiguous()
         )
+        q, k, v = qkv.unbind(0)
+
+        fused_attention = _get_hunyuan_image3_vit_npu_op("npu_fused_infer_attention_score")
+        if hidden_states.device.type == "npu" and cu_seqlens.numel() == 2 and fused_attention is not None:
+            attn_output, _ = fused_attention(
+                q.unsqueeze(0),
+                k.unsqueeze(0),
+                v.unsqueeze(0),
+                num_heads=self.num_heads_per_partition,
+                num_key_value_heads=self.num_heads_per_partition,
+                input_layout="BSND",
+                scale=self.scale,
+                pre_tokens=2147483647,
+                next_tokens=2147483647,
+                sparse_mode=0,
+                inner_precise=0,
+                softmax_lse_flag=False,
+            )
+            attn_output = attn_output.squeeze(0)
+        else:
+            max_seqlen = (cu_seqlens[1:] - cu_seqlens[:-1]).max()
+            attn_output = self.attn(
+                query=q.unsqueeze(0),
+                key=k.unsqueeze(0),
+                value=v.unsqueeze(0),
+                cu_seqlens=cu_seqlens,
+                max_seqlen=max_seqlen,
+            )
         attn_output = attn_output.reshape(seq_length, self.num_heads_per_partition * self.head_dim)
 
         attn_output, _ = self.out_proj(attn_output)
@@ -214,7 +273,7 @@ class Siglip2MLP(nn.Module):
         prefix: str = "",
     ):
         super().__init__()
-        use_data_parallel = is_vit_use_data_parallel()
+        use_data_parallel = is_hunyuan_image3_vit_data_parallel_enabled()
         self.activation_fn = get_act_fn(config.hidden_act)
         self.fc1 = ColumnParallelLinear(
             config.hidden_size,
@@ -258,7 +317,7 @@ class Siglip2EncoderLayer(nn.Module):
             quant_config=quant_config,
             prefix=f"{prefix}.mlp",
         )
-        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.layer_norm2 = nn.LayerNorm(normalized_shape=self.embed_dim, eps=config.layer_norm_eps)
 
     def forward(
         self,
@@ -273,10 +332,22 @@ class Siglip2EncoderLayer(nn.Module):
         residual = hidden_states
         hidden_states = self.layer_norm1(hidden_states)
         hidden_states = self.self_attn(hidden_states, cu_seqlens=cu_seqlens)
-        hidden_states = residual + hidden_states
 
-        residual = hidden_states
-        hidden_states = self.layer_norm2(hidden_states)
+        fused_add_layer_norm = _get_hunyuan_image3_vit_npu_op("npu_add_layer_norm")
+        if hidden_states.device.type == "npu" and fused_add_layer_norm is not None:
+            hidden_states, _, _, residual = fused_add_layer_norm(
+                residual,
+                hidden_states,
+                self.layer_norm2.weight,
+                self.layer_norm2.bias,
+                self.layer_norm2.eps,
+                True,
+            )
+        else:
+            hidden_states = residual + hidden_states
+            residual = hidden_states
+            hidden_states = self.layer_norm2(hidden_states)
+
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
         return hidden_states
@@ -443,4 +514,5 @@ class LightProjector(nn.Module):
 __all__ = [
     "Siglip2VisionTransformer",
     "LightProjector",
+    "is_hunyuan_image3_fused_vit_enabled",
 ]

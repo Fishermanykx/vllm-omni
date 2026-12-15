@@ -36,6 +36,9 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
         from vllm_ascend.utils import adapt_patch
 
         from vllm_omni.platforms.npu._310p import apply_patches as apply_310p_patches
+        from vllm_omni.platforms.npu.models.hunyuan_image3_vit_acl_graph import (
+            apply_hunyuan_image3_vit_graph_patch,
+        )
         from vllm_omni.platforms.npu.models.qwen3_tts_code2wav import (
             apply_qwen3_tts_code2wav_patch,
         )
@@ -44,6 +47,7 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
         )
 
         adapt_patch(is_global_patch=True)
+        apply_hunyuan_image3_vit_graph_patch()
         apply_qwen3_tts_code2wav_patch()
         apply_qwen3_tts_tokenizer_v2_patch()
         apply_310p_patches()
@@ -74,6 +78,22 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
     def init_diffusion_worker_vllm_config(cls, vllm_config: Any) -> None:
         from vllm_ascend.ascend_config import init_ascend_config
 
+        # HunyuanImage3 FlashComm v1 is switched with HY_IMAGE_3_ENABLE_FLASHCOMM1,
+        # but the Ascend side of the feature is gated on its own switch: it
+        # publishes ``unique_prefix`` and selects the MoE all-gather /
+        # reduce-scatter path through ``enable_sp()``. Mirror the request before
+        # the Ascend config is built so one switch drives both sides.
+        from vllm_omni.diffusion.models.hunyuan_image3.flash_comm import (
+            flash_comm_v1_env_enabled,
+        )
+
+        if flash_comm_v1_env_enabled():
+            additional_config = getattr(vllm_config, "additional_config", None)
+            if not isinstance(additional_config, dict):
+                additional_config = {}
+                vllm_config.additional_config = additional_config
+            additional_config.setdefault("enable_flashcomm1", True)
+
         init_ascend_config(vllm_config)
 
     @classmethod
@@ -89,12 +109,27 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
 
     @classmethod
     def prepare_diffusion_op_runtime(cls, op_name: str, **kwargs: Any) -> None:
-        if op_name != "fused_moe":
-            return
+        if op_name == "fused_moe":
+            from vllm_omni.platforms.npu.layers.fused_moe import prepare_fused_moe_runtime
 
-        from vllm_omni.platforms.npu.layers.fused_moe import prepare_fused_moe_runtime
+            prepare_fused_moe_runtime()
+        elif op_name == "hunyuan_row_parallel_linear":
+            from vllm_omni.diffusion.models.hunyuan_image3.flash_comm import (
+                flash_comm_v1_requested,
+            )
+            from vllm_omni.platforms.npu.models.hunyuan_image3 import (
+                apply_patch,
+                prepare_hunyuan_row_parallel_linear_runtime,
+            )
 
-        prepare_fused_moe_runtime()
+            # The switch needs the tensor parallel group, which does not exist
+            # while ``vllm_omni`` is imported (where the patches are installed
+            # first). This hook runs while the DiT is built, i.e. after the
+            # distributed environment is up, so re-run the installation here.
+            apply_patch()
+
+            if flash_comm_v1_requested():
+                prepare_hunyuan_row_parallel_linear_runtime()
 
     @classmethod
     def register_additional_diffusion_fused_moe_hooks(cls, moe_runner: Any) -> None:
@@ -110,6 +145,24 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
         from vllm_omni.platforms.npu.layers.fused_moe import reset_fused_moe_forward_context
 
         reset_fused_moe_forward_context()
+
+    @classmethod
+    def get_diffusion_model_impl_qualname(cls, model_name: str) -> str:
+        if model_name == "hunyuan_row_parallel_linear":
+            from vllm_omni.diffusion.models.hunyuan_image3.flash_comm import (
+                flash_comm_v1_requested,
+            )
+
+            if not flash_comm_v1_requested():
+                # The Ascend implementation replaces the weight format (it
+                # builds FRACTAL_NZ weights through
+                # ``AscendUnquantizedLinearMethod``) so it must only be used
+                # when the feature is actually on. With the switch off the
+                # layer has to stay the stock vLLM ``RowParallelLinear`` the
+                # model was numericked against.
+                return super().get_diffusion_model_impl_qualname(model_name)
+            return "vllm_omni.platforms.npu.models.hunyuan_image3.AscendHunyuanRowParallelLinear"
+        return super().get_diffusion_model_impl_qualname(model_name)
 
     @classmethod
     def get_diffusion_packed_modules_mapping(

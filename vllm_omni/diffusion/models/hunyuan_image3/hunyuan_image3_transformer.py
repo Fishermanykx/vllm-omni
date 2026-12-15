@@ -3,6 +3,8 @@
 
 import inspect
 import logging
+import math
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -62,7 +64,6 @@ from vllm_omni.diffusion.attention.backends.abstract import (
 from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.diffusion.cache.cachedit import CacheDiTAdapterConfig
 from vllm_omni.diffusion.distributed.parallel_state import (
-    get_allgather_parallel_world_size,
     get_cfg_group,
     get_classifier_free_guidance_rank,
     get_classifier_free_guidance_world_size,
@@ -79,11 +80,259 @@ from vllm_omni.diffusion.forward_context import set_forward_context_denoise_step
 from vllm_omni.diffusion.layers.fused_moe import FusedMoE
 from vllm_omni.diffusion.layers.norm import RMSNorm
 from vllm_omni.diffusion.layers.rope import RotaryEmbedding
+from vllm_omni.diffusion.models.hunyuan_image3.hunyuan_row_parallel_linear import (
+    HunyuanRowParallelLinear,
+)
 from vllm_omni.diffusion.utils.kv_utils import repeat_kv
 from vllm_omni.model_executor.layers.timestep_embedding import timestep_embedding
 from vllm_omni.platforms import current_omni_platform
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Debug tensor dumping utility for NPU vs GPU精度对齐
+#
+# 使用方式：
+#   HY3_DUMP=1                        启用打点（默认 0 = 关闭，零开销）
+#   HY3_DUMP_DIR=/some/path           保存目录（默认 ./hy3_dump）
+#   HY3_DUMP_FULL=1                   同时保存完整 tensor 为 .pt（默认只保存 stats）
+#   HY3_DUMP_STEPS=0,1,-1             只在这几个 denoise step 打点（默认全部；-1=最后一步）
+#   HY3_DUMP_LAYERS=0,15,31           只在这几个 decoder layer 打点（默认全部；-1=最后一层）
+#
+# 每次调用 _hy3_dump(name, tensor, step=?, layer=?) 都会：
+#   1) 写一行 stats 到 <dir>/rank<r>/summary.jsonl
+#      （shape/dtype/device/md5/min/max/mean/std/前后 8 元素）
+#   2) 若 HY3_DUMP_FULL=1，则同时把 tensor 保存为 <dir>/rank<r>/<sanitized_name>.pt
+#      文件名带 step/layer 前缀，天然可 diff
+#
+# NPU 和 GPU 两侧只需用相同 HY3_DUMP_DIR 结构复制/挂载后跑一次，
+# 用 diff <(sort A/summary.jsonl) <(sort B/summary.jsonl) 就能一次性锁定分叉点。
+# ---------------------------------------------------------------------------
+
+_hy3_dump_enabled: bool | None = None
+_hy3_dump_dir: str = "./hy3_dump"
+_hy3_dump_full: bool = False
+_hy3_dump_steps: set[int] | None = None  # None = all
+_hy3_dump_layers: set[int] | None = None  # None = all
+_hy3_dump_rank: int = -1
+_hy3_dump_summary_fp = None  # opened file handle
+_hy3_dump_skip_dummy: bool = True  # skip warmup / dummy_req_id calls
+_hy3_dump_active: bool = True  # gated per-request; True by default so non-pipeline callers also work
+
+
+def _hy3_dump_init() -> bool:
+    """Lazy-init dumper state; return True if enabled."""
+    global _hy3_dump_enabled, _hy3_dump_dir, _hy3_dump_full
+    global _hy3_dump_steps, _hy3_dump_layers, _hy3_dump_rank, _hy3_dump_summary_fp
+
+    if _hy3_dump_enabled is not None:
+        return _hy3_dump_enabled
+
+    if os.environ.get("HY3_DUMP", "0") not in ("1", "true", "TRUE", "on", "ON"):
+        _hy3_dump_enabled = False
+        return False
+
+    _hy3_dump_dir = os.environ.get("HY3_DUMP_DIR", "./hy3_dump")
+    _hy3_dump_full = os.environ.get("HY3_DUMP_FULL", "0") in ("1", "true", "TRUE", "on", "ON")
+    # HY3_DUMP_SKIP_DUMMY=0 时才收集 dummy_req_id 的 warmup 数据
+    global _hy3_dump_skip_dummy
+    _hy3_dump_skip_dummy = os.environ.get("HY3_DUMP_SKIP_DUMMY", "1") in ("1", "true", "TRUE", "on", "ON")
+
+    steps_env = os.environ.get("HY3_DUMP_STEPS", "").strip()
+    layers_env = os.environ.get("HY3_DUMP_LAYERS", "").strip()
+    _hy3_dump_steps = {int(x) for x in steps_env.split(",") if x} if steps_env else None
+    _hy3_dump_layers = {int(x) for x in layers_env.split(",") if x} if layers_env else None
+
+    try:
+        from vllm.distributed import get_tensor_model_parallel_rank
+
+        _hy3_dump_rank = get_tensor_model_parallel_rank()
+    except Exception:
+        _hy3_dump_rank = int(os.environ.get("RANK", "0"))
+
+    rank_dir = os.path.join(_hy3_dump_dir, f"rank{_hy3_dump_rank}")
+    os.makedirs(rank_dir, exist_ok=True)
+    _hy3_dump_summary_fp = open(  # noqa: SIM115
+        os.path.join(rank_dir, "summary.jsonl"), "a", buffering=1
+    )
+    logger.warning(
+        "[HY3_DUMP] enabled dir=%s full=%s steps=%s layers=%s rank=%s",
+        _hy3_dump_dir, _hy3_dump_full, _hy3_dump_steps, _hy3_dump_layers, _hy3_dump_rank,
+    )
+    _hy3_dump_enabled = True
+    return True
+
+
+def _hy3_auto_step() -> int | None:
+    """Best-effort fetch of current denoise step from forward context."""
+    try:
+        from vllm_omni.diffusion import forward_context as _fc
+
+        ctx = getattr(_fc, "_forward_context", None)
+        if ctx is None:
+            return None
+        return getattr(ctx, "denoise_step_idx", None)
+    except Exception:
+        return None
+
+
+def _hy3_should_dump(step: int | None, layer: int | None) -> bool:
+    if not _hy3_dump_init():
+        return False
+    if _hy3_dump_skip_dummy and not _hy3_dump_active:
+        return False
+    if step is None:
+        step = _hy3_auto_step()
+    if step is not None and _hy3_dump_steps is not None and step not in _hy3_dump_steps:
+        return False
+    if layer is not None and _hy3_dump_layers is not None and layer not in _hy3_dump_layers:
+        return False
+    return True
+
+
+def _hy3_set_active(is_dummy: bool) -> None:
+    """Called from pipeline.forward once we know if this call is warmup/dummy."""
+    global _hy3_dump_active
+    _hy3_dump_active = not is_dummy
+
+
+def _hy3_dump(
+    name: str,
+    tensor,
+    *,
+    step: int | None = None,
+    layer: int | None = None,
+    extra: dict | None = None,
+) -> None:
+    """Save tensor stats (and optionally full tensor) for cross-device diff.
+
+    Silently no-op unless HY3_DUMP=1. Never raises.
+    """
+    if not _hy3_should_dump(step, layer):
+        return
+    if step is None:
+        step = _hy3_auto_step()
+    try:
+        import hashlib
+        import json as _json
+
+        fp = _hy3_dump_summary_fp
+        if fp is None:
+            return
+
+        if tensor is None:
+            payload = {
+                "name": name, "step": step, "layer": layer, "value": None,
+                "extra": extra or {},
+            }
+            fp.write(_json.dumps(payload) + "\n")
+            return
+
+        if not isinstance(tensor, torch.Tensor):
+            payload = {
+                "name": name, "step": step, "layer": layer,
+                "type": type(tensor).__name__, "repr": repr(tensor)[:512],
+                "extra": extra or {},
+            }
+            fp.write(_json.dumps(payload) + "\n")
+            return
+
+        t = tensor.detach()
+        t_cpu = t.to(dtype=torch.float32, device="cpu", copy=False)
+        arr = t_cpu.contiguous().numpy()
+        md5 = hashlib.md5(arr.tobytes()).hexdigest()  # noqa: S324
+
+        flat = arr.reshape(-1)
+        head = flat[:8].tolist()
+        tail = flat[-8:].tolist() if flat.size > 8 else []
+
+        payload = {
+            "name": name,
+            "step": step,
+            "layer": layer,
+            "shape": list(tensor.shape),
+            "dtype": str(tensor.dtype),
+            "device": str(tensor.device),
+            "md5": md5,
+            "min": float(flat.min()) if flat.size else 0.0,
+            "max": float(flat.max()) if flat.size else 0.0,
+            "mean": float(flat.mean()) if flat.size else 0.0,
+            "std": float(flat.std()) if flat.size else 0.0,
+            "head": head,
+            "tail": tail,
+            "extra": extra or {},
+        }
+        fp.write(_json.dumps(payload) + "\n")
+
+        if _hy3_dump_full:
+            parts = []
+            if step is not None:
+                parts.append(f"s{step:03d}")
+            if layer is not None:
+                parts.append(f"l{layer:03d}")
+            parts.append(name.replace("/", "_").replace(" ", "_"))
+            fname = "-".join(parts) + ".pt"
+            rank_dir = os.path.join(_hy3_dump_dir, f"rank{_hy3_dump_rank}")
+            torch.save(t_cpu, os.path.join(rank_dir, fname))
+    except Exception as e:  # pragma: no cover - never let dump crash the model
+        logger.warning("[HY3_DUMP] dump %s failed: %r", name, e)
+
+_HUNYUAN_IMAGE3_COMPRESSED_KV_ENV = "VLLM_OMNI_HUNYUAN_IMAGE3_COMPRESSED_KV"
+_HUNYUAN_IMAGE3_BSND_ATTN_ENV = "VLLM_OMNI_HUNYUAN_IMAGE3_BSND_ATTENTION"
+_DISABLED_OPTIMIZATION_VALUES = frozenset({"0", "false", "no", "off", "disabled", "disable"})
+_compressed_kv_status_logged = False
+_bsnd_attention_status_logged = False
+
+
+def _is_hunyuan_image3_compressed_kv_enabled() -> bool:
+    """Return whether HunyuanImage3 should keep GQA K/V heads compressed.
+
+    The optimization is enabled by default. Set
+    ``VLLM_OMNI_HUNYUAN_IMAGE3_COMPRESSED_KV=0`` before model initialization
+    to restore the original K/V head expansion.
+    """
+    value = os.environ.get(_HUNYUAN_IMAGE3_COMPRESSED_KV_ENV, "").strip().lower()
+    return value not in _DISABLED_OPTIMIZATION_VALUES
+
+
+def _is_hunyuan_image3_bsnd_attention_enabled() -> bool:
+    """Return whether HunyuanImage3 should use the native BSND attention layout.
+
+    The optimization is enabled by default. Set
+    ``VLLM_OMNI_HUNYUAN_IMAGE3_BSND_ATTENTION=0`` before model initialization
+    to restore the backend's legacy default layout.
+    """
+    value = os.environ.get(_HUNYUAN_IMAGE3_BSND_ATTN_ENV, "").strip().lower()
+    return value not in _DISABLED_OPTIMIZATION_VALUES
+
+
+def _log_hunyuan_image3_compressed_kv_status(enabled: bool, num_heads: int, num_kv_heads: int) -> None:
+    global _compressed_kv_status_logged
+    if _compressed_kv_status_logged:
+        return
+    logger.info(
+        "HunyuanImage3 compressed K/V optimization is %s: Q heads=%d, K/V heads=%d, repeat_kv=%s; "
+        "set %s=0 to restore K/V expansion.",
+        "enabled" if enabled else "disabled",
+        num_heads,
+        num_kv_heads,
+        "skipped" if enabled else "enabled",
+        _HUNYUAN_IMAGE3_COMPRESSED_KV_ENV,
+    )
+    _compressed_kv_status_logged = True
+
+
+def _log_hunyuan_image3_bsnd_attention_status(enabled: bool) -> None:
+    global _bsnd_attention_status_logged
+    if _bsnd_attention_status_logged:
+        return
+    logger.info(
+        "HunyuanImage3 native BSND attention layout optimization is %s; set %s=0 to restore the legacy layout.",
+        "enabled" if enabled else "disabled",
+        _HUNYUAN_IMAGE3_BSND_ATTN_ENV,
+    )
+    _bsnd_attention_status_logged = True
 
 
 def _is_moe(config: PretrainedConfig) -> bool:
@@ -648,6 +897,8 @@ class ImageInfo:
         self.w = image_width
         self.image_height = image_height
         self.h = image_height
+        self.ori_image_width = kwargs.get("ori_image_width", image_width)
+        self.ori_image_height = kwargs.get("ori_image_height", image_height)
         self.token_width = token_width
         self.tk_w = token_width
         self.token_height = token_height
@@ -661,6 +912,7 @@ class ImageInfo:
 
         self.add_timestep_token = kwargs.get("add_timestep_token", True)
         self.add_guidance_token = kwargs.get("add_guidance_token", False)
+        self.add_timestep_r_token = kwargs.get("add_timestep_r_token", False)
         self.use_front_boi_token = kwargs.get("use_front_boi_token", True)
         self.add_image_shape_token = kwargs.get("add_image_shape_token", True)
 
@@ -698,6 +950,7 @@ class ImageInfo:
                 token_length=self.image_token_length,
                 add_timestep_token=self.add_timestep_token,
                 add_guidance_token=self.add_guidance_token,
+                add_timestep_r_token=self.add_timestep_r_token,
                 use_front_boi_token=self.use_front_boi_token,
                 add_image_shape_token=self.add_image_shape_token,
                 base_size=self.base_size,
@@ -818,6 +1071,85 @@ class LightProjector(nn.Module):
         return self.layers(x)
 
 
+def _prepare_hunyuan_image3_rope_frequencies(
+    custom_pos_emb: tuple[torch.Tensor, torch.Tensor] | None,
+    hidden_states: torch.Tensor,
+    mode: str,
+    head_dim: int,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Prepare one full-width RoPE pair for all local decoder layers.
+
+    Position selection and sequence-parallel sharding intentionally happen
+    before this helper. Consequently, only the current rank's current-query
+    frequencies are materialized. Non-NPU and non-image paths remain unchanged.
+    """
+    if mode != "gen_image" or custom_pos_emb is None or not current_omni_platform.is_npu():
+        return custom_pos_emb
+
+    from vllm_omni.platforms.npu.models.hunyuan_image3 import (
+        can_preexpand_hunyuan_image3_rope,
+        prepare_hunyuan_image3_rope_frequencies_npu,
+    )
+
+    # Check if the user has manually closed it
+    if not can_preexpand_hunyuan_image3_rope():
+        return custom_pos_emb
+
+    cos, sin = custom_pos_emb
+    return prepare_hunyuan_image3_rope_frequencies_npu(
+        cos,
+        sin,
+        batch_size=hidden_states.shape[0],
+        seq_len=hidden_states.shape[1],
+        head_dim=head_dim,
+        dtype=torch.float32,
+        device=hidden_states.device,
+    )
+
+
+def _apply_hunyuan_image3_rope(
+    rope: RotaryEmbedding,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Apply image RoPE to Q/K through the current platform implementation.
+
+    The default path preserves the existing behavior of applying the single-input
+    RoPE operator to query and key independently. Ascend uses a model-local helper
+    that can replace those two launches with ``npu_apply_rotary_pos_emb`` without
+    adding a torch-npu dependency to this platform-neutral model module.
+    """
+    if current_omni_platform.is_npu():
+        from vllm_omni.platforms.npu.models.hunyuan_image3 import apply_hunyuan_image3_rope_npu
+
+        return apply_hunyuan_image3_rope_npu(rope, query, key, cos, sin)
+
+    return rope(query, cos, sin), rope(key, cos, sin)
+
+
+def _apply_hunyuan_image3_add_rms_norm(
+    norm: RMSNorm,
+    hidden_states: torch.Tensor,
+    residual: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Add the residual and apply RMSNorm through the current platform."""
+    if current_omni_platform.is_npu():
+        from vllm_omni.platforms.npu.models.hunyuan_image3 import apply_hunyuan_image3_add_rms_norm_npu
+
+        return apply_hunyuan_image3_add_rms_norm_npu(
+            hidden_states,
+            residual,
+            norm.weight,
+            norm.variance_epsilon,
+            norm,
+        )
+
+    added = residual + hidden_states
+    return norm(added), added
+
+
 class HunYuanRotary2DEmbedder:
     r"""
     A RoPE wrapper specifically designed for HunYuan-Image attention.
@@ -858,9 +1190,28 @@ class HunYuanRotary2DEmbedder:
         first_step: bool,
         device: torch.device,
     ):
-        """Returns cos/sin on the target device based on first_step and caching strategy."""
+        """Return current cos/sin while preserving the half-width cache policy.
+
+        Model-level pre-expanded tensors are request-local and already shared
+        by all decoder layers. They must bypass the layer-local half-width cache
+        so a previous request can never replace the current forward's values.
+        """
+        cos_input, sin_input = custom_pos_emb
+        if cos_input.ndim == 4 or sin_input.ndim == 4:
+            if cos_input.ndim != 4 or sin_input.ndim != 4:
+                raise ValueError("Pre-expanded cos and sin must both be four-dimensional")
+            if cos_input.shape != sin_input.shape:
+                raise ValueError("Pre-expanded cos and sin must have identical shapes")
+            if cos_input.shape[2] != 1 or cos_input.shape[-1] != self.head_dim:
+                raise ValueError(
+                    f"Pre-expanded RoPE frequencies must have shape [B, S, 1, {self.head_dim}], got {cos_input.shape}"
+                )
+            self.custom_pos_emb = None
+            if cos_input.device != device:
+                return cos_input.to(device), sin_input.to(device)
+            return cos_input, sin_input
+
         if first_step:
-            cos_input, sin_input = custom_pos_emb
             cos = cos_input.to(device)
             sin = sin_input.to(device)
             self.custom_pos_emb = None
@@ -898,15 +1249,19 @@ class HunYuanRotary2DEmbedder:
         q_len = query_lens[0]
         assert hidden_states.shape[0] == bs * q_len, f"{hidden_states.shape[0]} != {bs * q_len}"
 
-        # 3. Reshape + transpose for apply_rotary_pos_emb
-        #    Assume q shape [B*L, H*D] -> [2, L, H, D] -> [2, H, L, D]
-        q = q.reshape(bs, q_len, self.num_heads, self.head_dim)
-        k = k.reshape(bs, q_len, self.num_kv_heads, self.head_dim)
+        # 3. Restore the BSND layout expected by the image RoPE kernels.
+        #    q: [B*L, Hq*D] -> [B, L, Hq, D]
+        #    k: [B*L, Hkv*D] -> [B, L, Hkv, D]
+        q = q.reshape(bs, q_len, self.num_heads, self.head_dim).to(torch.float32)
+        k = k.reshape(bs, q_len, self.num_kv_heads, self.head_dim).to(torch.float32)
 
-        q = self.rope(q.to(torch.float32), cos, sin)
-        k = self.rope(k.to(torch.float32), cos, sin)
+        # Keep the established FP32 RoPE path. On Ascend, the platform helper
+        # applies RoPE to Q and K in one fused launch when the official API is
+        # available; other platforms and older torch-npu versions retain the
+        # existing pair of single-input calls.
+        q, k = _apply_hunyuan_image3_rope(self.rope, q, k, cos, sin)
 
-        # 5. Restore original shape + convert to bfloat16
+        # 4. Restore original shape + convert to bfloat16
         q = q.reshape(hidden_states.shape[0], self.num_heads * self.head_dim).to(torch.bfloat16)
         k = k.reshape(hidden_states.shape[0], self.num_kv_heads * self.head_dim).to(torch.bfloat16)
         hidden_states = hidden_states.reshape(hidden_states_shape)
@@ -944,14 +1299,18 @@ class ImageKVCacheManager:
         self._injected_ar_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None
 
         self.sp_size = get_sequence_parallel_world_size()
-        self.allgather_size = get_allgather_parallel_world_size()
         self.sp_rank = get_sequence_parallel_rank()
+        self.use_compressed_kv = _is_hunyuan_image3_compressed_kv_enabled()
+        _log_hunyuan_image3_compressed_kv_status(self.use_compressed_kv, self.num_heads, self.num_kv_heads)
+        self.use_bsnd_attention = _is_hunyuan_image3_bsnd_attention_enabled()
+        _log_hunyuan_image3_bsnd_attention_status(self.use_bsnd_attention)
         self.attn = Attention(
             num_heads=self.num_heads,
             head_size=self.head_dim,
             causal=False,
             softmax_scale=self.scaling,
             num_kv_heads=self.num_kv_heads,
+            qkv_layout="BSND" if self.use_bsnd_attention else None,
             prefix=f"{prefix}.attn" if prefix else "",
         )
 
@@ -1117,8 +1476,6 @@ class ImageKVCacheManager:
 
         head_num_per_rank = query.shape[1]
         kv_head_num_per_rank = key.shape[1]
-        repeat_num = head_num_per_rank // kv_head_num_per_rank
-        keep_kv_compressed = self.allgather_size > 1
         head_dim = query.shape[2]
 
         query = query.reshape(bs, q_len, head_num_per_rank, head_dim)
@@ -1160,7 +1517,8 @@ class ImageKVCacheManager:
                 joint_text_query = query[:, :0, :, :]
                 joint_text_key, joint_text_value = self._reuse_prompt_kv(key, value, seq_len, bs, shard_image_size)
 
-        if not keep_kv_compressed:
+        if not self.use_compressed_kv:
+            repeat_num = head_num_per_rank // kv_head_num_per_rank
             key = repeat_kv(key, repeat_num)
             value = repeat_kv(value, repeat_num)
             if self.sp_size > 1:
@@ -1186,6 +1544,12 @@ class ImageKVCacheManager:
                 full_attn_spans=full_attn_spans,
             )
         attn_output = self.attn(query, key, value, attn_metadata)
+        _layer = getattr(self, "_hy3_layer_idx", None)
+        _hy3_dump("image_attn.in.q", query, layer=_layer)
+        _hy3_dump("image_attn.in.k", key, layer=_layer)
+        _hy3_dump("image_attn.in.v", value, layer=_layer)
+        _hy3_dump("image_attn.in.mask", attention_mask, layer=_layer)
+        _hy3_dump("image_attn.out", attn_output, layer=_layer)
         attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
         return attn_output
 
@@ -1361,6 +1725,8 @@ class HunyuanImage3Config(PretrainedConfig):
         vit=None,
         vit_processor=None,
         vit_aligner=None,
+        cfg_distilled=False,
+        use_meanflow=False,
         **kwargs,
     ):
         self.vocab_size = vocab_size
@@ -1439,6 +1805,8 @@ class HunyuanImage3Config(PretrainedConfig):
         self.patch_size = patch_size
         self.patch_embed_hidden_dim = patch_embed_hidden_dim
         self.image_base_size = image_base_size
+        self.cfg_distilled = cfg_distilled
+        self.use_meanflow = use_meanflow
 
         # token id
         self.eod_token_id = eod_token_id
@@ -1474,7 +1842,12 @@ class HunyuanImage3ImageProcessor:
         )
         self.vision_encoder_processor = Siglip2ImageProcessorFast.from_dict(config.vit_processor)
 
-    def build_image_info(self, image_size):
+    def build_image_info(
+        self,
+        image_size,
+        add_guidance_token: bool | None = None,
+        add_timestep_r_token: bool | None = None,
+    ):
         # parse image size (HxW, H:W, or <img_ratio_i>)
         if isinstance(image_size, str):
             if image_size.startswith("<img_ratio_"):
@@ -1511,8 +1884,59 @@ class HunyuanImage3ImageProcessor:
             token_height=token_height,
             base_size=base_size,
             ratio_index=ratio_idx,
+            add_guidance_token=(
+                bool(getattr(self.config, "cfg_distilled", False))
+                if add_guidance_token is None
+                else add_guidance_token
+            ),
+            add_timestep_r_token=(
+                bool(getattr(self.config, "use_meanflow", False))
+                if add_timestep_r_token is None
+                else add_timestep_r_token
+            ),
         )
         return image_info
+
+    def _get_cond_image_align_size(
+        self,
+        output_ratio_index: int,
+        cond_images: list[JointImageInfo],
+        infer_align_image_size: bool = False,
+    ) -> tuple[int, int] | None:
+        if not infer_align_image_size or not cond_images:
+            return None
+
+        target_area = self.reso_group.base_size**2
+        output_ratio = self.reso_group[output_ratio_index].ratio
+        for cond_image in cond_images:
+            info = cond_image.vae_image_info
+            if output_ratio_index != info.ratio_index:
+                continue
+            width = info.ori_image_width
+            height = info.ori_image_height
+            if not width or not height or abs(height / width - output_ratio) < 0.01:
+                return None
+            scale = math.sqrt(target_area / (width * height))
+            return round(width * scale), round(height * scale)
+        return None
+
+    def compute_postprocess_meta(
+        self,
+        batch_gen_image_info: list[ImageInfo],
+        batch_cond_image_info: list[list[JointImageInfo]] | None,
+        infer_align_image_size: bool = False,
+    ) -> list[dict[str, int]]:
+        cond_batches = batch_cond_image_info or [[] for _ in batch_gen_image_info]
+        metadata = []
+        for gen_info, cond_images in zip(batch_gen_image_info, cond_batches):
+            align_size = self._get_cond_image_align_size(
+                output_ratio_index=gen_info.ratio_index,
+                cond_images=cond_images,
+                infer_align_image_size=infer_align_image_size,
+            )
+            width, height = align_size or (gen_info.image_width, gen_info.image_height)
+            metadata.append({"w": int(width), "h": int(height)})
+        return metadata
 
 
 class HunYuanMLP(nn.Module):
@@ -1708,7 +2132,11 @@ class HunYuanAttention(nn.Module):
             prefix=f"{prefix}.qkv_proj",
         )
 
-        self.o_proj = RowParallelLinear(
+        # FlashComm (v1) aware: on platforms that support it the tensor
+        # parallel all-reduce is replaced by a reduce-scatter that can be fused
+        # into the matmul. The attention block all-gathers the resulting token
+        # shard back, so everything downstream keeps the complete token axis.
+        self.o_proj = HunyuanRowParallelLinear(
             input_size=self.total_num_heads * self.head_dim,
             output_size=hidden_size,
             bias=bias,
@@ -1790,14 +2218,20 @@ class HunYuanAttention(nn.Module):
             k = self.key_layernorm(k.view(-1, self.num_kv_heads, self.head_dim).contiguous())
         # for image_generation
         if kwargs.get("mode", "gen_text") == "gen_image":
+            self.image_attn._hy3_layer_idx = self.layer_id  # type: ignore[attr-defined]
+            _hy3_dump("attn.qkv_post_rope.q", q, layer=self.layer_id)
+            _hy3_dump("attn.qkv_post_rope.k", k, layer=self.layer_id)
+            _hy3_dump("attn.qkv_post_rope.v", v, layer=self.layer_id)
             attn_output = self.image_attn(q, k, v, attention_mask=attention_mask, **kwargs)
         else:
             attn_output = self.attn(q, k, v)
         # For o_proj
         # image_attn may return a non-contiguous tensor; reshape is safe here.
         attn_output = attn_output.reshape(q.shape[0], -1)
+        _hy3_dump("attn.pre_oproj", attn_output, layer=self.layer_id)
         output, _ = self.o_proj(attn_output)
         output = output.reshape(bsz, q_len, -1)
+        _hy3_dump("attn.post_oproj", output, layer=self.layer_id)
         return output, None, past_key_value
 
 
@@ -1808,6 +2242,7 @@ class HunyuanImage3DecoderLayer(nn.Module):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.layer_idx = layer_idx
+        self.num_hidden_layers = config.num_hidden_layers
         self.intermediate_size = (
             config.intermediate_size
             if isinstance(config.intermediate_size, int)
@@ -1866,6 +2301,8 @@ class HunyuanImage3DecoderLayer(nn.Module):
         output_attentions: bool | None = False,
         use_cache: bool | None = False,
         custom_pos_emb: tuple[torch.FloatTensor] | None = None,
+        precomputed_input_norm: torch.Tensor | None = None,
+        next_input_layernorm: RMSNorm | None = None,
         **kwargs,
     ) -> tuple[torch.FloatTensor | Any]:
         """
@@ -1884,7 +2321,11 @@ class HunyuanImage3DecoderLayer(nn.Module):
                 (see `past_key_values`).
             past_key_value (`Tuple(torch.FloatTensor)`, *optional*): cached past key and value projection states
             custom_pos_emb (`Tuple[torch.FloatTensor]`, *optional*): custom position embedding for rotary
-                position embedding
+                position embedding.
+            precomputed_input_norm (`torch.Tensor`, *optional*): input RMSNorm result produced by the
+                preceding decoder layer in the current model forward.
+            next_input_layernorm (`RMSNorm`, *optional*): next decoder layer's input norm, used to fuse
+                this layer's final residual add with the next layer's RMSNorm.
         """
         if "padding_mask" in kwargs:
             logger.warning(
@@ -1893,8 +2334,23 @@ class HunyuanImage3DecoderLayer(nn.Module):
             )
 
         residual = hidden_states
-
-        hidden_states = self.input_layernorm(hidden_states)
+        _lid = self.layer_idx
+        _hy3_dump("layer.in", hidden_states, layer=_lid)
+        cross_layer_norm = precomputed_input_norm is not None or next_input_layernorm is not None
+        if precomputed_input_norm is None:
+            hidden_states = self.input_layernorm(hidden_states)
+        else:
+            if precomputed_input_norm.shape != hidden_states.shape:
+                raise ValueError(
+                    "Precomputed input norm shape must match hidden states: "
+                    f"{precomputed_input_norm.shape} != {hidden_states.shape}"
+                )
+            if precomputed_input_norm.device != hidden_states.device:
+                raise ValueError("Precomputed input norm must be on the same device as hidden states")
+            if precomputed_input_norm.dtype != hidden_states.dtype:
+                raise ValueError("Precomputed input norm must have the same dtype as hidden states")
+            hidden_states = precomputed_input_norm
+        _hy3_dump("layer.after_input_norm", hidden_states, layer=_lid)
 
         hidden_states, self_attn_weights, present_key_value = self.self_attn(
             hidden_states=hidden_states,
@@ -1906,13 +2362,33 @@ class HunyuanImage3DecoderLayer(nn.Module):
             use_cache=use_cache,
             **kwargs,
         )
-        hidden_states = residual + hidden_states
+        _hy3_dump("layer.after_self_attn", hidden_states, layer=_lid)
+        # Fuse the post-attention residual add with RMSNorm on supported NPU
+        # platforms; other platforms and disabled configurations use the same
+        # model-level helper's separate Add + RMSNorm fallback.
+        hidden_states, residual = _apply_hunyuan_image3_add_rms_norm(
+            self.post_attention_layernorm,
+            hidden_states,
+            residual,
+        )
+        _hy3_dump("layer.after_post_attn_norm", hidden_states, layer=_lid)
         # Fully Connected
-        residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
+        _hy3_dump("layer.after_mlp", hidden_states, layer=_lid)
 
-        hidden_states = residual + hidden_states
+        # Fuse this layer's final residual add with the next layer's input
+        # RMSNorm. The normalized tensor is returned to the model loop as
+        # request-local state; it is never stored on either decoder layer.
+        next_input_norm = None
+        if next_input_layernorm is None:
+            hidden_states = residual + hidden_states
+        else:
+            next_input_norm, hidden_states = _apply_hunyuan_image3_add_rms_norm(
+                next_input_layernorm,
+                hidden_states,
+                residual,
+            )
+        _hy3_dump("layer.out", hidden_states, layer=_lid)
 
         outputs = (hidden_states,)
 
@@ -1921,6 +2397,8 @@ class HunyuanImage3DecoderLayer(nn.Module):
 
         if use_cache:
             outputs += (present_key_value,)
+        if cross_layer_norm:
+            outputs += (next_input_norm,)
 
         return outputs
 
@@ -2029,8 +2507,8 @@ class HunyuanImage3Model(nn.Module):
         "pre_processor": {
             1: SequenceParallelInput(split_dim=1, expected_dims=3, split_output=True, auto_pad=True),
             3: SequenceParallelInput(split_dim=1, expected_dims=2, split_output=True, auto_pad=True),
-            5: SequenceParallelInput(split_dim=1, expected_dims=3, split_output=True, auto_pad=True),  # sin
-            7: SequenceParallelInput(split_dim=1, expected_dims=3, split_output=True, auto_pad=True),  # cos
+            5: SequenceParallelInput(split_dim=1, expected_dims=3, split_output=True, auto_pad=True),  # cos
+            7: SequenceParallelInput(split_dim=1, expected_dims=3, split_output=True, auto_pad=True),  # sin
         },
         "post_processor": SequenceParallelOutput(gather_dim=1, expected_dims=3),
     }
@@ -2041,6 +2519,12 @@ class HunyuanImage3Model(nn.Module):
         self.num_redundant_experts = 0
         self.config = config
         self.device = get_local_device()
+        if getattr(config, "head_dim", None):
+            self.rope_head_dim = config.head_dim
+        elif getattr(config, "attention_head_dim", None):
+            self.rope_head_dim = config.attention_head_dim
+        else:
+            self.rope_head_dim = config.hidden_size // config.num_attention_heads
 
         self.quant_config = quant_config
         logger.debug(f"quant_config: {quant_config}")
@@ -2397,6 +2881,8 @@ class HunyuanImage3Model(nn.Module):
 
         # embed positions
         hidden_states = inputs_embeds
+        _hy3_dump("model.after_embed", hidden_states)
+        _hy3_dump("model.attention_mask", attention_mask)
 
         # decoder layers
         all_hidden_states = () if output_hidden_states else None
@@ -2414,10 +2900,10 @@ class HunyuanImage3Model(nn.Module):
                 image_hidden_states,
                 text_position_ids,
                 image_position_ids,
-                text_custom_pos_emb_sin,
-                image_custom_pos_emb_sin,
                 text_custom_pos_emb_cos,
                 image_custom_pos_emb_cos,
+                text_custom_pos_emb_sin,
+                image_custom_pos_emb_sin,
             ) = self.pre_processor(
                 hidden_states,
                 custom_pos_emb,
@@ -2448,13 +2934,13 @@ class HunyuanImage3Model(nn.Module):
                 hidden_states = self.unifiled_cat(text_hidden_states, image_hidden_states, dim=1)
                 position_ids = self.unifiled_cat(text_position_ids, image_position_ids, dim=1)
                 custom_pos_emb = (
-                    self.unifiled_cat(text_custom_pos_emb_sin, image_custom_pos_emb_sin, dim=1),
                     self.unifiled_cat(text_custom_pos_emb_cos, image_custom_pos_emb_cos, dim=1),
+                    self.unifiled_cat(text_custom_pos_emb_sin, image_custom_pos_emb_sin, dim=1),
                 )
             else:
                 hidden_states = image_hidden_states
                 position_ids = image_position_ids
-                custom_pos_emb = (image_custom_pos_emb_sin, image_custom_pos_emb_cos)
+                custom_pos_emb = (image_custom_pos_emb_cos, image_custom_pos_emb_sin)
 
             if shard_padding_size > 0:
                 B, H, Q, K = attention_mask.shape
@@ -2466,10 +2952,27 @@ class HunyuanImage3Model(nn.Module):
                 k_pad = attention_mask.new_zeros(B, H, Q + pad, pad)
                 attention_mask = torch.cat((attention_mask, k_pad), dim=3)
 
+        # Sequence-parallel sharding must finish before expansion so each rank
+        # materializes only its local query positions. The resulting full-width
+        # pair is shared by every decoder layer in this model forward.
+        custom_pos_emb = _prepare_hunyuan_image3_rope_frequencies(
+            custom_pos_emb,
+            hidden_states,
+            mode,
+            self.rope_head_dim,
+        )
+
+        # Carry the next layer's normalized input only inside this forward call.
+        # This preserves the public hidden-state semantics while allowing every
+        # local layer boundary to fuse residual Add + input RMSNorm safely.
+        precomputed_input_norm = None
         for layer_idx, decoder_layer in enumerate(self.layers):
             if output_hidden_states:
                 all_hidden_states += (hidden_states,)
 
+            next_layer = self.layers[layer_idx + 1] if layer_idx + 1 < len(self.layers) else None
+            next_input_layernorm = getattr(next_layer, "input_layernorm", None)
+            layer_uses_cross_norm = precomputed_input_norm is not None or next_input_layernorm is not None
             layer_outputs = decoder_layer(
                 positions=None,
                 hidden_states=hidden_states,
@@ -2479,6 +2982,8 @@ class HunyuanImage3Model(nn.Module):
                 output_attentions=output_attentions,
                 use_cache=use_cache,
                 custom_pos_emb=custom_pos_emb,
+                precomputed_input_norm=precomputed_input_norm,
+                next_input_layernorm=next_input_layernorm,
                 mode=mode,
                 first_step=first_step,
                 query_lens=query_lens,
@@ -2492,6 +2997,7 @@ class HunyuanImage3Model(nn.Module):
             )
 
             hidden_states = layer_outputs[0]
+            precomputed_input_norm = layer_outputs[-1] if layer_uses_cross_norm else None
 
             if use_cache:
                 next_decoder_cache = layer_outputs[2 if output_attentions else 1]
@@ -2502,6 +3008,7 @@ class HunyuanImage3Model(nn.Module):
         # add hidden states from the last decoder layer
         if output_hidden_states:
             all_hidden_states += (hidden_states,)
+        _hy3_dump("model.after_all_layers", hidden_states)
         if sp_world_size > 1:
             text_output, image_output = self._split_result(hidden_states, prompt_size)
             hidden_states = self.post_processor(image_output)
@@ -2509,6 +3016,7 @@ class HunyuanImage3Model(nn.Module):
             # Since the SP system only records the primary padding information from the first stage,
             # but different stages may introduce different padding sizes, we truncate it to ensure correct output.
             hidden_states = hidden_states[:, :origin_query_len, :].contiguous()
+            _hy3_dump("model.after_sp_gather", hidden_states)
 
         next_cache = None
         if use_cache:
@@ -2521,6 +3029,19 @@ class HunyuanImage3Model(nn.Module):
             hidden_states=all_hidden_states,
             attentions=all_self_attns,
         )
+
+
+def rescale_noise_cfg(
+    noise_cfg: torch.Tensor,
+    noise_pred_text: torch.Tensor,
+    guidance_rescale: float = 0.0,
+) -> torch.Tensor:
+    """Rescale CFG prediction following section 3.4 of arXiv:2305.08891."""
+    reduce_dims = list(range(1, noise_cfg.ndim))
+    std_text = noise_pred_text.std(dim=reduce_dims, keepdim=True)
+    std_cfg = noise_cfg.std(dim=reduce_dims, keepdim=True)
+    noise_pred_rescaled = noise_cfg * (std_text / std_cfg.clamp_min(torch.finfo(std_cfg.dtype).eps))
+    return guidance_rescale * noise_pred_rescaled + (1.0 - guidance_rescale) * noise_cfg
 
 
 class ClassifierFreeGuidance:
@@ -2673,13 +3194,16 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
 
         if latents is None:
             latents = randn_tensor(latents_shape, generator=generator, device=device, dtype=dtype)
+            _hy3_dump("prepare_latents.randn", latents, extra={"shape": latents_shape})
         else:
             latents = latents.to(device)
+            _hy3_dump("prepare_latents.user_provided", latents, extra={"shape": latents_shape})
 
         # Check existence to make it compatible with FlowMatchEulerDiscreteScheduler
         if hasattr(self.scheduler, "init_noise_sigma"):
             # scale the initial noise by the standard deviation required by the scheduler
             latents = latents * self.scheduler.init_noise_sigma
+        _hy3_dump("prepare_latents.final", latents)
 
         return latents
 
@@ -2894,6 +3418,10 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
         # Shift image_mask and gen_timestep_scatter_index to match truncated sequence
         model_kwargs["image_mask"] = model_kwargs["image_mask"][:, positive_reuse_len:]
         model_kwargs["gen_timestep_scatter_index"] = model_kwargs["gen_timestep_scatter_index"] - positive_reuse_len
+        for scatter_key in ("guidance_scatter_index", "timestep_r_scatter_index"):
+            scatter_index = model_kwargs.get(scatter_key)
+            if scatter_index is not None:
+                model_kwargs[scatter_key] = scatter_index - positive_reuse_len
         model_kwargs["ar_kv_reuse_offset"] = positive_reuse_len
 
         # cond-image have computed in ar, we may skip it by index in the future.
@@ -2935,8 +3463,8 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
         # 2. inject positive kv
         self.model.inject_ar_kv_into_layers(ar_kv_data, positive_reuse_len)
 
-        # 3. negative cfg prefill
-        if self.do_classifier_free_guidance:
+        # 3. negative cfg prefill. Distilled CFG has no unconditional row.
+        if self.do_classifier_free_guidance and not bool(getattr(self.model.config, "cfg_distilled", False)):
             self._maybe_run_negative_cfg_prefill(
                 input_ids=input_ids,
                 model_kwargs=model_kwargs,
@@ -3042,9 +3570,17 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
 
         self._guidance_scale = guidance_scale
         self._guidance_rescale = guidance_rescale
+        cfg_distilled = bool(getattr(self.model.config, "cfg_distilled", False))
+        use_meanflow = bool(getattr(self.model.config, "use_meanflow", False))
+        if cfg_distilled and guidance_rescale > 0.0:
+            raise ValueError("guidance_rescale is not supported by cfg_distilled checkpoints.")
 
-        # Detect CFG parallel configuration (only 2-branch layout is supported)
-        cfg_parallel_ready = self.do_classifier_free_guidance and get_classifier_free_guidance_world_size() == 2
+        # Distilled CFG has a single conditional row and cannot use 2-branch CFG parallelism.
+        cfg_parallel_ready = (
+            not cfg_distilled
+            and self.do_classifier_free_guidance
+            and get_classifier_free_guidance_world_size() == 2
+        )
 
         # Define call parameters
         device = self._execution_device
@@ -3097,7 +3633,7 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
             attention_mask = attention_mask[s]
             self._split_model_kwargs_for_cfg_parallel(model_kwargs, batch_size, cfg_rank)
         else:
-            cfg_factor = 1 + self.do_classifier_free_guidance
+            cfg_factor = 1 if cfg_distilled else 1 + self.do_classifier_free_guidance
             cfg_rank = None
 
         b, _, q_len1, seq_len = attention_mask.shape
@@ -3140,6 +3676,18 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
                     latent_model_input = torch.cat([latents] * cfg_factor)
 
                 t_expand = t.repeat(latent_model_input.shape[0])
+                timestep_r = None
+                if use_meanflow:
+                    r = timesteps[i + 1] if i + 1 < len(timesteps) else torch.zeros_like(t)
+                    timestep_r = r.repeat(latent_model_input.shape[0])
+                guidance = None
+                if cfg_distilled:
+                    guidance = torch.full(
+                        (latent_model_input.shape[0],),
+                        1000.0 * self._guidance_scale,
+                        device=device,
+                        dtype=torch.bfloat16,
+                    )
 
                 # ---- TeaCache: decide whether to compute or reuse ----
                 should_compute = True
@@ -3164,6 +3712,8 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
                         input_ids,
                         images=latent_model_input,
                         timestep=t_expand,
+                        timestep_r=timestep_r,
+                        guidance=guidance,
                         **model_kwargs,
                     )
 
@@ -3171,6 +3721,7 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
                         model_output = self.model.forward_call(**model_inputs, first_step=(i == 0))
                         pred = model_output["diffusion_prediction"]
                     pred = pred.to(dtype=torch.float32)
+                    _hy3_dump("denoise.pred_raw", pred, step=i)
 
                     if tea_cache_config is not None:
                         tc_prev_pred = pred.clone()
@@ -3183,12 +3734,18 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
                     # CFG parallel: all_gather → all ranks combine locally (no broadcast needed)
                     gathered = cfg_group.all_gather(pred, separate_tensors=True)
                     pred = self.cfg_operator(gathered[0], gathered[1], self.guidance_scale, step=i)
-                elif self.do_classifier_free_guidance:
+                elif self.do_classifier_free_guidance and not cfg_distilled:
                     pred_cond, pred_uncond = pred.chunk(2)
+                    _hy3_dump("denoise.pred_cond", pred_cond, step=i)
+                    _hy3_dump("denoise.pred_uncond", pred_uncond, step=i)
                     pred = self.cfg_operator(pred_cond, pred_uncond, self.guidance_scale, step=i)
+                if self.do_classifier_free_guidance and not cfg_distilled and self.guidance_rescale > 0.0:
+                    pred = rescale_noise_cfg(pred, pred_cond, guidance_rescale=self.guidance_rescale)
+                _hy3_dump("denoise.pred_final", pred, step=i)
 
                 # Scheduler step (all ranks compute locally in CFG parallel)
                 latents = self.scheduler.step(pred, t, latents, **_scheduler_step_extra_kwargs, return_dict=False)[0]
+                _hy3_dump("denoise.latents", latents, step=i)
                 if i != len(timesteps) - 1 and should_compute:
                     model_kwargs = self.model._update_model_kwargs_for_generation(  # noqa
                         model_output,
@@ -3218,6 +3775,13 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
 
         set_forward_context_denoise_step_idx(None)
 
+        if str(output_type).lower() in {"latent", "latents"}:
+            if not return_dict:
+                return (latents,)
+            return HunyuanImage3Text2ImagePipelineOutput(samples=latents)
+        if self.vae is None:
+            raise RuntimeError("HunyuanImage3 VAE is unavailable for image output.")
+
         if hasattr(self.vae.config, "scaling_factor") and self.vae.config.scaling_factor:
             latents = latents / self.vae.config.scaling_factor
         if hasattr(self.vae.config, "shift_factor") and self.vae.config.shift_factor:
@@ -3226,8 +3790,10 @@ class HunyuanImage3Text2ImagePipeline(DiffusionPipeline):
         if hasattr(self.vae, "ffactor_temporal"):
             latents = latents.unsqueeze(2)
 
+        _hy3_dump("vae.in.latents", latents)
         with torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=True):
             image = self.vae.decode(latents, return_dict=False, generator=generator)[0]
+        _hy3_dump("vae.out.image", image)
 
         if hasattr(self.vae, "ffactor_temporal"):
             assert image.shape[2] == 1, "image should have shape [B, C, T, H, W] and T should be 1"

@@ -484,3 +484,19 @@ def _patch_cumem_free_callback_cuda() -> None:
 
 
 _patch_cumem_free_callback_cuda()
+
+
+# =============================================================================
+# 扩散模型平台补丁加载入口
+# =============================================================================
+# HunyuanImage3 的 RoPE、cos/sin、AddRMSNorm 与压缩 KV 已在模型和 NPU
+# 平台代码中直接实现。这里提前加载的模块只安装平台级 SwiGLU，并修复
+# vllm-ascend 的 MegaMoE 配置检查；可选 MegaMoE 模型补丁由模型包显式安装。
+def _load_diffusion_model_patches() -> None:
+    try:
+        from vllm_omni.diffusion.patches import hunyuan_image3_fusion  # noqa: F401
+    except Exception as _exc:  # noqa: BLE001
+        _PATCH_LOGGER.warning("hunyuan_image3 fusion patch not loaded: %s", _exc)
+
+
+_load_diffusion_model_patches()

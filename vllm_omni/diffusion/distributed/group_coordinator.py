@@ -244,6 +244,36 @@ class GroupCoordinator:
             output_tensor = output_tensor.reshape(input_size)
             return output_tensor
 
+    def reduce_scatter(self, input_: torch.Tensor, dim: int = -1) -> torch.Tensor:
+        """Reduce-scatter the input tensor across the group along ``dim``.
+
+        Mirrors ``vllm.distributed.parallel_state.GroupCoordinator.reduce_scatter``
+        (the Ascend FlashComm v1 path routes ``maybe_pad_and_reduce`` through
+        ``tensor_model_parallel_reduce_scatter``) but uses plain
+        ``torch.distributed`` primitives, like ``all_gather`` above.
+        """
+        world_size = self.world_size
+        # Bypass the function if we are using only 1 device.
+        if world_size == 1:
+            return input_
+        assert -input_.dim() <= dim < input_.dim(), f"Invalid dim ({dim}) for input tensor with shape {input_.size()}"
+        if dim < 0:
+            # Convert negative dim to positive.
+            dim += input_.dim()
+
+        # reduce_scatter_tensor silently produces wrong results for non
+        # contiguous input, so move the scattered dim to the front and copy.
+        input_tensor = input_.movedim(0, dim).contiguous()
+        assert input_tensor.shape[0] % world_size == 0, (
+            f"Input dim 0 ({input_tensor.shape[0]}) must be divisible by world size ({world_size})"
+        )
+        output_shape = (input_tensor.shape[0] // world_size,) + input_tensor.shape[1:]
+        output_tensor = torch.empty(output_shape, dtype=input_tensor.dtype, device=input_tensor.device)
+
+        torch.distributed.reduce_scatter_tensor(output_tensor, input_tensor, group=self.device_group)
+
+        return output_tensor.movedim(0, dim).contiguous()
+
     def gather(self, input_: torch.Tensor, dst: int = 0, dim: int = -1) -> torch.Tensor:
         """
         NOTE: We assume that the input tensor is on the same device across

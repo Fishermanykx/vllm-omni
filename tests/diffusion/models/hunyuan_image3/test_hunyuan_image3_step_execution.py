@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
+from torch import nn
 
+import vllm_omni.diffusion.models.hunyuan_image3.hunyuan_image3_transformer as transformer_module
 import vllm_omni.diffusion.models.hunyuan_image3.pipeline_hunyuan_image3 as hy3_module
 from vllm_omni.diffusion.data import AttentionConfig, AttentionSpec
 from vllm_omni.diffusion.models.hunyuan_image3.pipeline_hunyuan_image3 import (
     _STEP_AR_KV,
     _STEP_CFG_FACTOR,
     _STEP_GENERATOR,
+    _STEP_GUIDANCE_RESCALE,
     _STEP_GUIDANCE_SCALE,
     _STEP_INPUT_IDS,
     _STEP_MODEL_KWARGS,
@@ -35,6 +39,8 @@ def _pipeline():
         diffusion_kv_cache_skip_step_indices=None,
     )
     pipeline._pipeline = SimpleNamespace()
+    pipeline.cfg_distilled = False
+    pipeline.use_meanflow = False
     return pipeline
 
 
@@ -52,6 +58,7 @@ def _state(request_id: str, step_index: int) -> StepRequestState:
         _STEP_AR_KV: None,
         _STEP_INPUT_IDS: None,
         _STEP_GUIDANCE_SCALE: 1.0,
+        _STEP_GUIDANCE_RESCALE: 0.0,
         _STEP_MODEL_KWARGS: {
             "num_image_tokens": 17,
             "ar_kv_reuse_len": 0,
@@ -369,3 +376,303 @@ def test_denoise_step_uses_input_batch_group_order_and_splits_back(monkeypatch):
     assert states[1].extra[_STEP_MODEL_KWARGS]["attention_mask"].shape == (2, 1, 2, 6)
     assert states[0].extra[_STEP_MODEL_KWARGS]["full_attn_spans"] == [[(2, 4)], [(2, 4)]]
     assert states[1].extra[_STEP_MODEL_KWARGS]["full_attn_spans"] == [[(4, 6)], [(4, 6)]]
+
+
+@pytest.mark.parametrize(("batch_size", "seq_len"), [(1, 17), (2, 4097)])
+def test_model_level_rope_preexpand_is_shared_without_layer_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    batch_size: int,
+    seq_len: int,
+):
+    """Prepare once per forward and let every layer consume the current pair."""
+    prepare_calls = []
+
+    def prepare(cos, sin, **kwargs):
+        prepare_calls.append((cos, sin, kwargs))
+        return (
+            torch.cat((cos, cos), dim=-1).unsqueeze(2),
+            torch.cat((sin, sin), dim=-1).unsqueeze(2),
+        )
+
+    fake_npu_helper = SimpleNamespace(
+        can_preexpand_hunyuan_image3_rope=lambda: True,
+        prepare_hunyuan_image3_rope_frequencies_npu=prepare,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_omni.platforms.npu.models.hunyuan_image3",
+        fake_npu_helper,
+    )
+    monkeypatch.setattr(transformer_module.current_omni_platform, "is_npu", lambda: True)
+
+    hidden_states = torch.zeros(batch_size, seq_len, 16)
+    cos = torch.randn(batch_size, seq_len, 4)
+    sin = torch.randn_like(cos)
+    prepared = transformer_module._prepare_hunyuan_image3_rope_frequencies(
+        (cos, sin),
+        hidden_states,
+        mode="gen_image",
+        head_dim=8,
+    )
+
+    assert prepared is not None
+    assert len(prepare_calls) == 1
+    assert prepare_calls[0][2] == {
+        "batch_size": batch_size,
+        "seq_len": seq_len,
+        "head_dim": 8,
+        "dtype": torch.float32,
+        "device": hidden_states.device,
+    }
+
+    prepared_cos, prepared_sin = prepared
+    assert prepared_cos.shape == (batch_size, seq_len, 1, 8)
+    assert prepared_sin.shape == prepared_cos.shape
+
+    # Simulate two decoder layers containing stale half-width state from an
+    # earlier request. Both must use the same current full-width objects.
+    for _ in range(2):
+        embedder = transformer_module.HunYuanRotary2DEmbedder(2, 1, 8)
+        embedder.custom_pos_emb = (torch.zeros(1, 3, 4), torch.zeros(1, 3, 4))
+
+        actual_cos, actual_sin = embedder._prepare_cos_sin(
+            prepared,
+            first_step=False,
+            device=hidden_states.device,
+        )
+
+        assert actual_cos is prepared_cos
+        assert actual_sin is prepared_sin
+        assert embedder.custom_pos_emb is None
+
+
+def test_model_forward_preexpands_once_and_shares_with_all_local_layers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The real model loop prepares after input shaping and reuses one tuple."""
+    prepare_calls = []
+    layer_inputs = []
+
+    def prepare(cos, sin, **kwargs):
+        prepare_calls.append((cos, sin, kwargs))
+        return (
+            torch.cat((cos, cos), dim=-1).unsqueeze(2),
+            torch.cat((sin, sin), dim=-1).unsqueeze(2),
+        )
+
+    fake_npu_helper = SimpleNamespace(
+        can_preexpand_hunyuan_image3_rope=lambda: True,
+        prepare_hunyuan_image3_rope_frequencies_npu=prepare,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_omni.platforms.npu.models.hunyuan_image3",
+        fake_npu_helper,
+    )
+    monkeypatch.setattr(transformer_module.current_omni_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(
+        transformer_module.current_omni_platform,
+        "reset_diffusion_fused_moe_forward_context",
+        lambda: None,
+    )
+    monkeypatch.setattr(transformer_module, "get_sequence_parallel_world_size", lambda: 1)
+
+    class RecordingLayer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.input_layernorm = nn.Identity()
+
+        def forward(
+            self,
+            *,
+            hidden_states,
+            custom_pos_emb,
+            precomputed_input_norm=None,
+            next_input_layernorm=None,
+            **kwargs,
+        ):
+            del kwargs
+            layer_inputs.append(custom_pos_emb)
+            cross_layer_norm = precomputed_input_norm is not None or next_input_layernorm is not None
+            if cross_layer_norm:
+                return hidden_states, hidden_states if next_input_layernorm is not None else None
+            return (hidden_states,)
+
+    model = transformer_module.HunyuanImage3Model.__new__(transformer_module.HunyuanImage3Model)
+    nn.Module.__init__(model)
+    model.config = SimpleNamespace(
+        output_attentions=False,
+        output_hidden_states=False,
+        use_cache=False,
+        use_return_dict=False,
+        head_dim=8,
+    )
+    model.rope_head_dim = 8
+    model.layers = nn.ModuleList([RecordingLayer(), RecordingLayer()])
+
+    hidden_states = torch.zeros(1, 7, 16)
+    cos = torch.randn(1, 7, 4)
+    sin = torch.randn_like(cos)
+    outputs = model(
+        inputs_embeds=hidden_states,
+        custom_pos_emb=(cos, sin),
+        mode="gen_image",
+        first_step=False,
+        query_lens=[7],
+        seq_lens=[7],
+        return_dict=False,
+    )
+
+    assert len(prepare_calls) == 1
+    assert len(layer_inputs) == 2
+    assert layer_inputs[0] is layer_inputs[1]
+    assert layer_inputs[0][0].shape == (1, 7, 1, 8)
+    assert outputs[0] is hidden_states
+
+
+def test_model_level_rope_preexpand_leaves_non_image_path_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Text generation never imports or applies the image-only NPU preparation."""
+    monkeypatch.setattr(transformer_module.current_omni_platform, "is_npu", lambda: True)
+    custom_pos_emb = (torch.ones(1, 3, 4), torch.zeros(1, 3, 4))
+
+    actual = transformer_module._prepare_hunyuan_image3_rope_frequencies(
+        custom_pos_emb,
+        torch.zeros(1, 3, 8),
+        mode="gen_text",
+        head_dim=8,
+    )
+
+    assert actual is custom_pos_emb
+
+
+def test_model_optimizations_are_not_runtime_replaced():
+    """RoPE and AddRMSNorm have one implementation in the model source."""
+    assert not hasattr(transformer_module.HunYuanRotary2DEmbedder, "_orig_call")
+    assert not hasattr(transformer_module.HunYuanRotary2DEmbedder, "_orig_prepare_cos_sin")
+    assert not hasattr(transformer_module.HunyuanImage3DecoderLayer, "_orig_forward")
+    assert not hasattr(transformer_module, "_orig_build_batch_2d_rope")
+
+
+def test_preexpanded_rope_requires_matching_rank():
+    """A mixed half/full pair is rejected before stale state can be observed."""
+    embedder = transformer_module.HunYuanRotary2DEmbedder(2, 1, 8)
+    cos_full = torch.ones(1, 3, 1, 8)
+    sin_half = torch.zeros(1, 3, 4)
+
+    with pytest.raises(ValueError, match="both be four-dimensional"):
+        embedder._prepare_cos_sin(
+            (cos_full, sin_half),
+            first_step=False,
+            device=torch.device("cpu"),
+        )
+
+
+def test_decoder_layer_uses_fused_add_rms_norm_residual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decoder must use the fused Add result as the MLP residual."""
+    fused_calls = []
+
+    def fused_add_rms_norm(norm, hidden_states, residual):
+        fused_calls.append((norm, hidden_states, residual))
+        return hidden_states + 5, hidden_states + residual
+
+    class Attention(nn.Module):
+        def forward(self, hidden_states, **kwargs):
+            del kwargs
+            return hidden_states + 1, "attention-weights", "present-key-value"
+
+    class MLP(nn.Module):
+        def forward(self, hidden_states):
+            return hidden_states * 2
+
+    monkeypatch.setattr(
+        transformer_module,
+        "_apply_hunyuan_image3_add_rms_norm",
+        fused_add_rms_norm,
+    )
+    layer = transformer_module.HunyuanImage3DecoderLayer.__new__(transformer_module.HunyuanImage3DecoderLayer)
+    nn.Module.__init__(layer)
+    layer.input_layernorm = nn.Identity()
+    layer.post_attention_layernorm = nn.Identity()
+    layer.self_attn = Attention()
+    layer.mlp = MLP()
+    hidden_states = torch.ones(1, 2, 4)
+
+    outputs = layer(hidden_states, output_attentions=True, use_cache=True)
+
+    assert len(fused_calls) == 1
+    norm, attention_output, residual = fused_calls[0]
+    assert norm is layer.post_attention_layernorm
+    torch.testing.assert_close(attention_output, torch.full_like(hidden_states, 2))
+    assert residual is hidden_states
+    torch.testing.assert_close(outputs[0], torch.full_like(hidden_states, 17))
+    assert outputs[1:] == ("attention-weights", "present-key-value")
+
+
+def test_decoder_layers_fuse_cross_layer_add_rms_norm_without_persistent_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A layer returns the next norm result without storing request state on modules."""
+
+    class OffsetNorm(nn.Module):
+        def __init__(self, offset: float):
+            super().__init__()
+            self.offset = offset
+            self.calls = 0
+
+        def forward(self, hidden_states):
+            self.calls += 1
+            return hidden_states + self.offset
+
+    class Attention(nn.Module):
+        def forward(self, hidden_states, **kwargs):
+            del kwargs
+            return hidden_states + 1, "attention-weights", "present-key-value"
+
+    class MLP(nn.Module):
+        def forward(self, hidden_states):
+            return hidden_states * 2
+
+    def add_rms_norm(norm, hidden_states, residual):
+        added = residual + hidden_states
+        return norm(added), added
+
+    def make_layer(input_offset: float, post_offset: float):
+        layer = transformer_module.HunyuanImage3DecoderLayer.__new__(
+            transformer_module.HunyuanImage3DecoderLayer
+        )
+        nn.Module.__init__(layer)
+        layer.input_layernorm = OffsetNorm(input_offset)
+        layer.post_attention_layernorm = OffsetNorm(post_offset)
+        layer.self_attn = Attention()
+        layer.mlp = MLP()
+        return layer
+
+    monkeypatch.setattr(transformer_module, "_apply_hunyuan_image3_add_rms_norm", add_rms_norm)
+    first = make_layer(10, 20)
+    second = make_layer(30, 40)
+    initial = torch.ones(1, 2, 4)
+
+    first_outputs = first(
+        initial,
+        output_attentions=True,
+        use_cache=True,
+        next_input_layernorm=second.input_layernorm,
+    )
+    second_outputs = second(
+        first_outputs[0],
+        precomputed_input_norm=first_outputs[-1],
+    )
+
+    torch.testing.assert_close(first_outputs[0], torch.full_like(initial, 79))
+    assert first_outputs[1:3] == ("attention-weights", "present-key-value")
+    torch.testing.assert_close(first_outputs[-1], torch.full_like(initial, 109))
+    torch.testing.assert_close(second_outputs[0], torch.full_like(initial, 647))
+    assert second_outputs[-1] is None
+    assert first.input_layernorm.calls == 1
+    assert second.input_layernorm.calls == 1
+    assert not hasattr(first, "_omni_input_normed")
+    assert not hasattr(second, "_omni_input_normed")
