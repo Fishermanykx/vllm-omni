@@ -7,6 +7,10 @@ import os
 from contextvars import ContextVar
 
 ENABLED = os.getenv("HY3_SP8_EP8") == "1"
+DYNAMIC = ENABLED and os.getenv("HY3_DYNAMIC_EPLB") == "1"
+REPLAY = int(os.getenv("HY3_REPLAY_BS", "1")) if ENABLED else 1
+if REPLAY not in (1, 12):
+    raise ValueError("HY3_REPLAY_BS supports only 1 or 12")
 expert_route = ContextVar("hy3_expert_route", default=None)
 
 # Static EPLB calibrated on the 8-NPU HunyuanImage 3 workload.
@@ -208,9 +212,16 @@ LOGICAL_TO_PHYSICAL = (
 )
 # fmt: on
 
+if DYNAMIC:
+    from vllm_omni.diffusion.hunyuan_image3_placement import PRIMARY
+
+    LOGICAL_TO_PHYSICAL = PRIMARY
+
 
 def batch_key(request):
     """Only coalesce identical text inputs. The scheduler also checks sampling and LoRA."""
+    if REPLAY > 1:
+        return None
     params = request.sampling_params
     prompt = request.prompt
     if getattr(params, "past_key_values", None) is not None or (params.extra_args or {}).get("cond_vae_images"):

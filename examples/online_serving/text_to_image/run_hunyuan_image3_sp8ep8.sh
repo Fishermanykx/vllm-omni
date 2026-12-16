@@ -5,6 +5,9 @@ set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/../../.." && pwd)"
 MODEL_PATH="${MODEL_PATH:-/mnt/weight/HunyuanImage-3.0-Instruct-Distil}"
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+# Set HY3_DYNAMIC_EPLB=0 for the original static layout. Replay returns only row zero.
+export HY3_DYNAMIC_EPLB="${HY3_DYNAMIC_EPLB:-1}"
+export HY3_REPLAY_BS="${HY3_REPLAY_BS:-1}"
 export HY3_SP8_EP8=1 VLLM_ASCEND_ENABLE_FLASHCOMM1=0
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export VLLM_VERSION=0.26.0 VLLM_WORKER_MULTIPROC_METHOD=spawn
@@ -27,8 +30,19 @@ export HY_IMAGE_3_ENABLE_NPU_FUSION_ATTENTION=1
 export HY_IMAGE_3_ENABLE_FLASHCOMM1=0
 export HY3_DUMP=0
 
-exec vllm serve "$MODEL_PATH" \
-  --omni --host "${HOST:-127.0.0.1}" --port "${PORT:-8199}" \
-  --served-model-name "${MODEL_NAME:-hyimage3}" \
-  --trust-remote-code --init-timeout "${INIT_TIMEOUT:-1800}" \
-  --deploy-config "$ROOT/vllm_omni/deploy/hunyuan_image3_sp8ep8.yaml"
+CONFIG="$ROOT/vllm_omni/deploy/hunyuan_image3_sp8ep8.yaml"
+cmd=(
+  vllm serve "$MODEL_PATH"
+  --omni --host "${HOST:-127.0.0.1}" --port "${PORT:-8199}"
+  --served-model-name "${MODEL_NAME:-hyimage3}"
+  --trust-remote-code --init-timeout "${INIT_TIMEOUT:-1800}"
+)
+if [[ "$HY3_REPLAY_BS" == 12 ]]; then
+  # Keep the scheduler at one request. The pipeline replicates its inputs.
+  replay_config="$(mktemp --suffix=.yaml)"
+  trap 'rm -f -- "$replay_config"' EXIT
+  sed 's/max_num_seqs: 4/max_num_seqs: 1/' "$CONFIG" > "$replay_config"
+  "${cmd[@]}" --deploy-config "$replay_config"
+else
+  exec "${cmd[@]}" --deploy-config "$CONFIG"
+fi

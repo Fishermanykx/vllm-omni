@@ -2106,7 +2106,7 @@ class HunYuanSparseMoeBlock(nn.Module):
         # router_logits: (num_tokens, n_experts)
         router_logits, _ = self.gate(hidden_states)
         if sp8.ENABLED:
-            token = sp8.expert_route.set(self._l2p)
+            token = sp8.expert_route.set(self.dynamic_route if sp8.DYNAMIC else self._l2p)
         try:
             final_hidden_states = self.experts(hidden_states=hidden_states, router_logits=router_logits)
         finally:
@@ -2238,6 +2238,11 @@ class HunYuanAttention(nn.Module):
         custom_pos_emb: tuple[torch.FloatTensor] | None = None,
         **kwargs,
     ) -> torch.Tensor:
+        v1 = kwargs.pop("hy3_v1", None)
+        if v1 is not None:
+            from vllm_omni.platforms.npu.layers.hunyuan_image3_ulysses import pipeline
+
+            return pipeline(self, hidden_states, attention_mask, custom_pos_emb, kwargs, v1)
         bsz, q_len, hidden_size = hidden_states.size()
         hidden_states = hidden_states.reshape(-1, hidden_size)
         qkv, _ = self.qkv_proj(hidden_states)
@@ -2596,6 +2601,13 @@ class HunyuanImage3Model(nn.Module):
             ),
             prefix=f"{prefix}.layers" if prefix else "layers",
         )
+        if sp8.DYNAMIC:
+            from vllm_omni.diffusion.hunyuan_image3_eplb import DynamicEPLB
+
+            self.eplb = DynamicEPLB()
+            self._use_v1 = False
+            for idx, layer in enumerate(self.layers):
+                layer.mlp.dynamic_route = (self.eplb, idx)
         if get_pp_group().is_last_rank:
             self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         else:
@@ -2937,6 +2949,8 @@ class HunyuanImage3Model(nn.Module):
         shard_image_size = 0
         shard_padding_size = 0
         origin_query_len = query_lens[0]
+        if sp8.DYNAMIC:
+            self.eplb.begin(first_step)
         # Only split a full prefill without injected AR cache.
         sp_prefix = None
         if (
@@ -3025,9 +3039,11 @@ class HunyuanImage3Model(nn.Module):
             self.rope_head_dim,
         )
 
-        # Carry the next layer's normalized input only inside this forward call.
-        # This preserves the public hidden-state semantics while allowing every
-        # local layer boundary to fuse residual Add + input RMSNorm safely.
+        # Keep the same attention path across prefill and all cached steps.
+        if sp8.DYNAMIC and first_step:
+            self._use_v1 = hidden_states.size(0) == 12 and sp_prefix is not None
+        v1 = {} if sp8.DYNAMIC and self._use_v1 and mode == "gen_image" else None
+        # Carry normalized inputs only within this forward call.
         precomputed_input_norm = None
         for layer_idx, decoder_layer in enumerate(self.layers):
             if output_hidden_states:
@@ -3053,6 +3069,7 @@ class HunyuanImage3Model(nn.Module):
                 seq_lens=seq_lens,
                 num_image_tokens=num_image_tokens,
                 gen_timestep_scatter_index=gen_timestep_scatter_index,
+                hy3_v1=v1,
                 sp_prefix=sp_prefix,
                 shard_image_size=shard_image_size,
                 shard_padding_size=shard_padding_size,

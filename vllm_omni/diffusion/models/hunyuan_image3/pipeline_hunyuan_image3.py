@@ -837,7 +837,7 @@ class HunyuanImage3Pipeline(
             return None, None
         if batch_cond_image_info is None or not any(batch_cond_image_info):
             raise OmniClientError("External condition VAE inputs require real condition image inputs.")
-        if len(batch_cond_image_info) != 1:
+        if len(batch_cond_image_info) not in (1, sp8.REPLAY):
             raise OmniClientError("External condition VAE inputs currently support one diffusion request at a time.")
         if not isinstance(cond_vae_images, list) or not isinstance(cond_timesteps, list):
             raise OmniClientError("cond_vae_images and cond_timesteps must be lists.")
@@ -847,7 +847,7 @@ class HunyuanImage3Pipeline(
             raise OmniClientError("cond_vae_images must have shape list[list[str]] for standalone DiT requests.")
         if not all(isinstance(item, str) for item in cond_timesteps):
             raise OmniClientError("cond_timesteps must have shape list[str].")
-        return cond_vae_images, cond_timesteps
+        return cond_vae_images * len(batch_cond_image_info), cond_timesteps
 
     def _snapshot_injected_ar_kv(self) -> list[list[tuple[torch.Tensor, torch.Tensor]] | None] | None:
         snapshot: list[list[tuple[torch.Tensor, torch.Tensor]] | None] = []
@@ -2724,6 +2724,29 @@ class HunyuanImage3Pipeline(
         if not self.supports_request_batch:
             return self._single(req, *args, **kwargs)
         n = req.num_reqs
+        if sp8.REPLAY > 1 and not req.is_dummy_run():
+            if n != 1 or not self._latent_only:
+                raise ValueError("HY3_REPLAY_BS requires a single latent-only request")
+            params = copy.copy(req.sampling_params)
+            generator = params.generator
+            if isinstance(generator, list):
+                generator = generator[0]
+            if generator is None:
+                raise ValueError("Set a fixed seed for HunyuanImage 3 replay")
+            params.generator = [
+                torch.Generator(device=generator.device).set_state(generator.get_state()) for _ in range(sp8.REPLAY)
+            ]
+            proxy = SimpleNamespace(
+                prompts=[copy.deepcopy(req.prompts[0]) for _ in range(sp8.REPLAY)],
+                sampling_params=params,
+                request_id=req.request_id,
+            )
+            merged = self._single(proxy, *args, **kwargs)
+            latents = merged.output["payload"]["latents"]
+            if latents.ndim != 4 or latents.shape[0] != sp8.REPLAY:
+                raise RuntimeError(f"Unexpected replay latent shape {latents.shape}")
+            merged.output["payload"]["latents"] = latents[0].clone()
+            return [merged]
         if n == 1:
             return [self._single(req, *args, **kwargs)]
         key = sp8.batch_key(req.requests[0])
