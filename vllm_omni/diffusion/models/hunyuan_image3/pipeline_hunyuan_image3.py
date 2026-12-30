@@ -6,6 +6,7 @@ import copy
 import io
 import logging
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
@@ -2727,6 +2728,9 @@ class HunyuanImage3Pipeline(
         if sp8.REPLAY > 1 and not req.is_dummy_run():
             if n != 1 or not self._latent_only:
                 raise ValueError("HY3_REPLAY_BS requires a single latent-only request")
+            # The benchmark enables replay only after the BS1 warmup finishes on all ranks.
+            if sp8.REPLAY_READY_FILE and not Path(sp8.REPLAY_READY_FILE).is_file():
+                return [self._single(req, *args, **kwargs)]
             params = copy.copy(req.sampling_params)
             generator = params.generator
             if isinstance(generator, list):
@@ -2745,6 +2749,8 @@ class HunyuanImage3Pipeline(
             latents = merged.output["payload"]["latents"]
             if latents.ndim != 4 or latents.shape[0] != sp8.REPLAY:
                 raise RuntimeError(f"Unexpected replay latent shape {latents.shape}")
+            if torch.distributed.get_rank() == 0:
+                logger.info("SP8EP8 replay latent_shape=%s dynamic_eplb=%s", tuple(latents.shape), sp8.DYNAMIC)
             merged.output["payload"]["latents"] = latents[0].clone()
             return [merged]
         if n == 1:

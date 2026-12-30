@@ -9,6 +9,7 @@ from contextvars import ContextVar
 ENABLED = os.getenv("HY3_SP8_EP8") == "1"
 DYNAMIC = ENABLED and os.getenv("HY3_DYNAMIC_EPLB") == "1"
 REPLAY = int(os.getenv("HY3_REPLAY_BS", "1")) if ENABLED else 1
+REPLAY_READY_FILE = os.getenv("HY3_REPLAY_READY_FILE")
 if REPLAY not in (1, 12):
     raise ValueError("HY3_REPLAY_BS supports only 1 or 12")
 expert_route = ContextVar("hy3_expert_route", default=None)
