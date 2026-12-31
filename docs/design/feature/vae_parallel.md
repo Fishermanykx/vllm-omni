@@ -581,6 +581,17 @@ below.
 
 ## Reference Implementations
 
+For image VAEs based on `DistributedAutoencoderKL_base` (including Z-Image and FLUX.2),
+the spatial patch path shares GroupNorm statistics when each worker decodes one patch.
+Each rank contributes only its non-overlapping core. Group statistics are weighted by
+element count and applied to the full local patch, including its halo. This reduces
+brightness seams at the cost of one statistics exchange per GroupNorm. Attention
+remains local, so the output can still differ from full-frame decoding.
+
+When the patch count differs from the worker count, some ranks can be idle or decode
+multiple patches. These configurations and independent tiled decoding keep local
+GroupNorm to avoid unmatched collectives.
+
 Complete examples in the codebase:
 
 | Model | Path | Decode Parallel | Encode Parallel | Spatial-Shard Decode |

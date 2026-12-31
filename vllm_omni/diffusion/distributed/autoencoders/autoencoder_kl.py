@@ -2,16 +2,21 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
 import math
+from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any
 
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 from diffusers.models.autoencoders import AutoencoderKL as Diffusers_AutoencoderKL
 from diffusers.models.autoencoders.vae import DecoderOutput
+from torch.overrides import TorchFunctionMode
 from vllm.logger import init_logger
 
 from vllm_omni.diffusion.distributed.autoencoders.distributed_vae_executor import (
     DistributedOperator,
+    DistributedVaeExecutor,
     DistributedVaeMixin,
     GridSpec,
     TileTask,
@@ -25,6 +30,61 @@ from vllm_omni.diffusion.distributed.parallel_state import (
 # from vllm_omni.diffusion.models.nextstep_1_1.modeling_flux_vae import AutoencoderKL as Next_Step_AutoencoderKL
 
 logger = init_logger(__name__)
+
+
+@dataclass(kw_only=True)
+class _PatchTask(TileTask):
+    halo: dict[str, int]
+
+
+class _PatchGroupNorm(TorchFunctionMode):
+    """Share spatial statistics only inside this patch's decoder call."""
+
+    def __init__(self, task: _PatchTask, executor: DistributedVaeExecutor, stages: ExitStack):
+        assert isinstance(task.tensor, torch.Tensor)
+        self.height, self.width = task.tensor.shape[-2:]
+        self.halo = task.halo
+        self.executor = executor
+        self.stages = stages
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func is F.group_norm:
+            return self._group_norm(*args, **(kwargs or {}))
+        return func(*args, **(kwargs or {}))
+
+    def _group_norm(self, input, num_groups, weight=None, bias=None, eps=1e-5):
+        # Attention flattens the latent grid to [B, C, HW] before GroupNorm.
+        x = input.unflatten(-1, (self.height, self.width)) if input.ndim == 3 else input
+        batch, channels, height, width = x.shape
+        sy, sx = height // self.height, width // self.width
+        top, bottom = self.halo["up"] * sy, height - self.halo["down"] * sy
+        left, right = self.halo["left"] * sx, width - self.halo["right"] * sx
+        core = x[:, :, top:bottom, left:right].unflatten(1, (num_groups, -1))
+        var, mean = torch.var_mean(core.float(), dim=(2, 3, 4), correction=0)
+        count = (channels // num_groups) * (bottom - top) * (right - left)
+        stats = torch.stack((mean, var, torch.full_like(mean, count)))
+        gathered = stats.new_empty((self.executor.world_size, *stats.shape))
+
+        # Agree on failures (including a peer's OOM) before each device collective.
+        self.stages.close()
+        dist.all_gather_into_tensor(gathered.flatten(0, 1), stats, group=self.executor.group)
+        self.stages.enter_context(self.executor._sync_errors("patch decode"))
+
+        # Uneven patches need count-weighted moments. Combining centered variances
+        # avoids cancellation on nearly constant backgrounds.
+        means, variances, counts = gathered.unbind(1)
+        fractions = counts / counts.sum(0)
+        mean = (fractions * means).sum(0)
+        var = (fractions * (variances + (means - mean).square())).sum(0)
+        scale = torch.rsqrt(var + eps).repeat_interleave(channels // num_groups, dim=1)
+        if weight is not None:
+            scale = scale * weight.float()
+        shift = -mean.repeat_interleave(channels // num_groups, dim=1) * scale
+        if bias is not None:
+            shift = shift + bias.float()
+        # Apply the same affine transform to the halo for subsequent convolutions.
+        out = torch.addcmul(shift[:, :, None, None], x, scale[:, :, None, None])
+        return out.to(input.dtype).reshape_as(input)
 
 
 # We use base class because some model re-implement AutoencoderKL, but split is share.
@@ -173,13 +233,15 @@ class DistributedAutoencoderKL_base(DistributedVaeMixin):
                 pw0 = max(0, w0 - halo)
                 pw1 = min(latent_w, w1 + halo)
                 tile = z[:, :, ph0:ph1, pw0:pw1]
-                tiletask_list.append(TileTask(len(tiletask_list), (i, j), tile, tile.shape[2] * tile.shape[3]))
                 halo_size[(i, j)] = {
                     "up": h0 - ph0,
                     "down": ph1 - h1,
                     "left": w0 - pw0,
                     "right": pw1 - w1,
                 }
+                tiletask_list.append(
+                    _PatchTask(len(tiletask_list), (i, j), tile, tile.shape[2] * tile.shape[3], halo=halo_size[(i, j)])
+                )
 
         tile_spec = {
             "halo_size": halo_size,
@@ -194,7 +256,15 @@ class DistributedAutoencoderKL_base(DistributedVaeMixin):
         return tiletask_list, grid_spec
 
     def patch_exec(self, task: TileTask) -> torch.Tensor:
-        return self.tile_exec(task)
+        executor = self.distributed_executor
+        # Partial groups can have idle ranks or multiple tasks per rank.
+        if executor.parallel_size != executor.world_size:
+            return self.tile_exec(task)
+        assert isinstance(task, _PatchTask)
+        with ExitStack() as stages:
+            stages.enter_context(executor._sync_errors("patch decode"))
+            with _PatchGroupNorm(task, executor, stages):
+                return self.tile_exec(task)
 
     def patch_merge(self, coord_tensor_map: dict[tuple[int, ...], torch.Tensor], grid_spec: GridSpec) -> torch.Tensor:
         grid_h, grid_w = grid_spec.grid_shape
