@@ -48,14 +48,14 @@ def _worker(rank, init_method):
             vae.use_tiling = True
             vae.init_distributed()
             vae.set_parallel_size(2)
-            # Unequal cores, asymmetric contrast and distinct batch statistics.
             z = torch.randn(2, 4, 11, 19, generator=torch.Generator().manual_seed(42))
             z[0, :, :, :5] -= 8
             with torch.no_grad():
-                actual = vae.decode(z, return_dict=False)[0]
-                if rank == 0:
-                    torch.testing.assert_close(actual, vae.decoder(z), atol=2e-5, rtol=1e-5)
-                # A peer failing before the next normalization must not strand a rank in all-gather.
+                for latent in (z, z[..., :1]):
+                    actual = vae.decode(latent, return_dict=False)[0]
+                    if rank == 0:
+                        torch.testing.assert_close(actual, vae.decoder(latent), atol=2e-5, rtol=1e-5)
+
                 if rank == 1:
                     patch.setattr(vae.decoder.out_norm, "forward", _raise_oom)
                 with pytest.raises(torch.OutOfMemoryError):
